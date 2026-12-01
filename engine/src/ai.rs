@@ -32,6 +32,37 @@ pub struct LevelSettings {
     pub noise: i32,
     /// Plays from the opening book while it can.
     pub book: bool,
+    /// Chance (percent) of playing a random legal move instead of searching,
+    /// like a beginner who overlooks things.
+    pub blunder: u32,
+}
+
+/// Number of strength steps of [`strength`].
+pub const MAX_STRENGTH: u8 = 10;
+
+/// Settings for a strength from 1 (beginner) to [`MAX_STRENGTH`] (full
+/// strength). The Elo each step reaches is measured with the `match` example.
+pub fn strength(level: u8) -> LevelSettings {
+    let ms = Duration::from_millis;
+    let (depth, time, noise, blunder) = match level.clamp(1, MAX_STRENGTH) {
+        1 => (Some(1), ms(200), 350, 15),
+        2 => (Some(1), ms(250), 220, 8),
+        3 => (Some(2), ms(300), 150, 4),
+        4 => (Some(2), ms(300), 90, 2),
+        5 => (Some(3), ms(400), 60, 1),
+        6 => (Some(4), ms(500), 40, 0),
+        7 => (Some(6), ms(600), 25, 0),
+        8 => (Some(8), ms(800), 12, 0),
+        9 => (Some(12), ms(1000), 0, 0),
+        _ => (None, ms(2500), 0, 0),
+    };
+    LevelSettings {
+        depth,
+        time,
+        noise,
+        book: true,
+        blunder,
+    }
 }
 
 impl Difficulty {
@@ -42,33 +73,16 @@ impl Difficulty {
         Difficulty::Master,
     ];
 
+    /// Settings of the level (on the [`strength`] scale, without random
+    /// blunders so that the results stay reproducible).
     pub fn settings(self) -> LevelSettings {
-        match self {
-            Difficulty::Easy => LevelSettings {
-                depth: Some(2),
-                time: Duration::from_millis(300),
-                noise: 120,
-                book: true,
-            },
-            Difficulty::Medium => LevelSettings {
-                depth: Some(4),
-                time: Duration::from_millis(600),
-                noise: 40,
-                book: true,
-            },
-            Difficulty::Hard => LevelSettings {
-                depth: None,
-                time: Duration::from_millis(1000),
-                noise: 0,
-                book: true,
-            },
-            Difficulty::Master => LevelSettings {
-                depth: None,
-                time: Duration::from_millis(3000),
-                noise: 0,
-                book: true,
-            },
-        }
+        let s = strength(match self {
+            Difficulty::Easy => 3,
+            Difficulty::Medium => 5,
+            Difficulty::Hard => 8,
+            Difficulty::Master => MAX_STRENGTH,
+        });
+        LevelSettings { blunder: 0, ..s }
     }
 
     /// Maximum depth of the level (kept for compatibility).
@@ -104,15 +118,20 @@ pub fn think(
     searcher: &mut Searcher,
     pos: &Position,
     history: &[u64],
-    level: Difficulty,
+    s: LevelSettings,
     stop: Arc<AtomicBool>,
     on_info: impl FnMut(&Info),
 ) -> Option<Move> {
-    let s = level.settings();
     let seed = random_seed();
     if s.book {
         if let Some(m) = book::book_move(pos, seed) {
             return Some(m);
+        }
+    }
+    if s.blunder > 0 && seed % 100 < s.blunder as u64 {
+        let moves = pos.legal_moves();
+        if !moves.is_empty() {
+            return Some(moves[(seed / 100) as usize % moves.len()]);
         }
     }
     searcher.set_stop_flag(stop);
@@ -131,7 +150,7 @@ pub fn best_move(pos: &Position, difficulty: Difficulty) -> Option<Move> {
         &mut searcher,
         pos,
         &[],
-        difficulty,
+        difficulty.settings(),
         Arc::new(AtomicBool::new(false)),
         |_| {},
     )

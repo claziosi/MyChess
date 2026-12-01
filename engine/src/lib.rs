@@ -13,7 +13,10 @@ pub mod position;
 pub mod search;
 pub mod types;
 
-pub use ai::{best_move, evaluate, search, think, Difficulty, LevelSettings, SearchResult};
+pub use ai::{
+    best_move, evaluate, search, strength, think, Difficulty, LevelSettings, SearchResult,
+    MAX_STRENGTH,
+};
 pub use game::{to_san, DrawReason, Game, GameStatus, MoveError};
 pub use position::{CastlingRights, FenError, MoveList, Position, START_FEN};
 pub use search::{Info, Limits, Searcher};

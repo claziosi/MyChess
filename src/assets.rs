@@ -114,6 +114,36 @@ impl PieceArt {
     }
 }
 
+/// The opponents' portraits, rendered on demand at the size needed.
+pub struct Portraits {
+    trees: Vec<usvg::Tree>,
+    cache: HashMap<(usize, u32), Texture2D>,
+}
+
+impl Portraits {
+    pub fn load(sources: &[&str]) -> Portraits {
+        let opts = usvg::Options::default();
+        Portraits {
+            trees: sources
+                .iter()
+                .map(|s| usvg::Tree::from_str(s, &opts).expect("embedded SVG is valid"))
+                .collect(),
+            cache: HashMap::new(),
+        }
+    }
+
+    pub fn texture(&mut self, index: usize, size: f32) -> &Texture2D {
+        let px = size.round().max(8.0) as u32;
+        if self.cache.len() > 60 {
+            self.cache.clear();
+        }
+        let tree = &self.trees[index];
+        self.cache
+            .entry((index, px))
+            .or_insert_with(|| rasterize(tree, px))
+    }
+}
+
 fn rasterize(tree: &usvg::Tree, px: u32) -> Texture2D {
     let mut pixmap = tiny_skia::Pixmap::new(px, px).expect("non-zero size");
     let s = tree.size();
