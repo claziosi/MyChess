@@ -1,9 +1,15 @@
 //! Quick speed check: perft and a fixed-time search on a few positions.
-//! `cargo run -p chess-engine --release --example bench`
+//! `THREADS=4 cargo run -p chess-engine --release --example bench`
 use chess_engine::*;
 use std::time::{Duration, Instant};
 
 fn main() {
+    // THREADS=4 to measure the multi-threaded search.
+    let threads: usize = std::env::var("THREADS")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(1);
+    println!("{threads} thread(s)");
     let t = Instant::now();
     let n = Position::start().perft(5);
     let el = t.elapsed();
@@ -19,6 +25,7 @@ fn main() {
     ] {
         let p = Position::from_fen(fen).unwrap();
         let mut s = Searcher::new(64);
+        s.set_threads(threads);
         let r = s.search(&p, &[], Limits::movetime(Duration::from_secs(5)), |i| {
             println!(
                 "  prof {:2}/{:2} score {:6} nœuds {:9} {:6} kn/s  {}",

@@ -45,15 +45,15 @@ pub const MAX_STRENGTH: u8 = 10;
 pub fn strength(level: u8) -> LevelSettings {
     let ms = Duration::from_millis;
     let (depth, time, noise, blunder) = match level.clamp(1, MAX_STRENGTH) {
-        1 => (Some(1), ms(200), 350, 15),
-        2 => (Some(1), ms(250), 220, 8),
-        3 => (Some(2), ms(300), 150, 4),
-        4 => (Some(2), ms(300), 90, 2),
-        5 => (Some(3), ms(400), 60, 1),
-        6 => (Some(4), ms(500), 40, 0),
-        7 => (Some(6), ms(600), 25, 0),
-        8 => (Some(8), ms(800), 12, 0),
-        9 => (Some(12), ms(1000), 0, 0),
+        1 => (Some(1), ms(250), 220, 8),
+        2 => (Some(2), ms(300), 150, 4),
+        3 => (Some(2), ms(300), 90, 2),
+        4 => (Some(3), ms(400), 60, 1),
+        5 => (Some(5), ms(500), 35, 0),
+        6 => (Some(6), ms(600), 28, 0),
+        7 => (Some(7), ms(700), 18, 0),
+        8 => (Some(8), ms(800), 14, 0),
+        9 => (Some(9), ms(1000), 6, 0),
         _ => (None, ms(2500), 0, 0),
     };
     LevelSettings {
