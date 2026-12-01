@@ -1,3 +1,144 @@
 # MyChess
 
-Jeu d echecs en Rust.
+Jeu d'échecs multiplateforme écrit **100 % en Rust** avec [macroquad](https://macroquad.rs) :
+Android, iOS, Windows, macOS (et Linux).
+
+<img src="docs/desktop.png" width="560" alt="Ordinateur"> <img src="docs/mobile.png" width="220" alt="Mobile">
+
+- Toutes les règles : coups légaux, roque, prise en passant, promotion (au choix),
+  échec, mat, pat, règle des 50 coups, triple répétition, matériel insuffisant.
+- Ordinateur à 3 niveaux (Facile / Moyen / Difficile), calcul en tâche de fond
+  pour que l'interface ne gèle jamais.
+- Mode 2 joueurs sur le même appareil, choix de la couleur, annulation de coup,
+  rotation du plateau, historique des coups en notation algébrique.
+- Jeu au clic ou au glisser-déposer, souris comme tactile. Mise en page adaptée
+  au portrait (téléphone) et au paysage (ordinateur, tablette).
+- Pièces dessinées par le code : aucun fichier image, un seul binaire.
+
+## Architecture
+
+```
+MyChess/
+├── engine/            crate `chess-engine` : Rust pur, aucune dépendance
+│   ├── src/types.rs     couleurs, pièces, cases, coups
+│   ├── src/position.rs  plateau, FEN, génération des coups, attaques
+│   ├── src/game.rs      partie : historique, fin de partie, annulation, SAN
+│   ├── src/ai.rs        IA : negamax alpha-bêta + quiescence
+│   └── tests/           tests (perft de référence, règles spéciales, IA)
+├── src/               application macroquad
+│   ├── main.rs          mise en page, entrées, rendu, boucle de jeu
+│   └── pieces.rs        dessin vectoriel des pièces
+└── ios/               Info.plist et script de build iOS
+```
+
+Le moteur ne connaît pas macroquad : on peut le tester seul, ou le réutiliser
+avec une autre interface.
+
+## Lancer sur ordinateur
+
+Prérequis : [Rust](https://rustup.rs) (stable).
+
+```bash
+cargo run --release
+```
+
+Raccourcis clavier : `N` nouvelle partie, `U` ou `Retour arrière` annuler, `F` tourner le plateau.
+
+Pour démarrer depuis une position précise (pratique pour déboguer) :
+
+```bash
+MYCHESS_FEN="4k3/P7/8/8/8/8/8/4K3 w - - 0 1" cargo run --release
+```
+
+Sous Linux, il faut les bibliothèques système :
+`sudo apt install libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev`.
+
+### Windows
+
+`cargo build --release` produit `target\release\mychess.exe`, autonome.
+
+### macOS
+
+`cargo build --release` produit `target/release/mychess`. Pour en faire une
+application `.app` double-cliquable, le plus simple est
+[cargo-bundle](https://github.com/burtonageo/cargo-bundle) :
+`cargo install cargo-bundle && cargo bundle --release`.
+
+## Tests
+
+```bash
+cargo test -p chess-engine --release
+```
+
+Les tests *perft* comparent le nombre de positions atteignables avec les valeurs
+de référence de [chessprogramming.org](https://www.chessprogramming.org/Perft_Results)
+(position initiale, « Kiwipete », positions 3, 4 et 5). Ils valident roque, prise
+en passant, promotions, clouages et échecs à la découverte d'un seul coup.
+
+## Android
+
+On utilise [cargo-quad-apk](https://github.com/not-fl3/cargo-quad-apk) via l'image
+Docker officielle de macroquad (le SDK et le NDK Android sont déjà dedans) :
+
+```bash
+docker run --rm -v "$(pwd)":/root/src -w /root/src notfl3/cargo-apk bash -c '
+  rustup update stable && rustup default stable &&
+  rustup target add armv7-linux-androideabi aarch64-linux-android x86_64-linux-android &&
+  cargo quad-apk build --release'
+```
+
+L'APK est dans `target/android-artifacts/release/apk/`. Pour l'installer sur un
+téléphone branché en USB (mode développeur activé) :
+
+```bash
+adb install -r target/android-artifacts/release/apk/mychess.apk
+```
+
+Le `rustup update` est nécessaire car le Rust fourni dans l'image est plus ancien
+que la version minimale demandée par macroquad. Le nom du paquet, le libellé et
+l'orientation (portrait) se règlent dans `[package.metadata.android]` du `Cargo.toml`.
+Pour publier sur le Play Store il faudra signer l'APK avec votre propre clé.
+
+## iOS
+
+La compilation iOS demande un **Mac avec Xcode** (et les outils en ligne de commande :
+`xcode-select --install`).
+
+### Simulateur
+
+1. Ouvrez un simulateur : `open -a Simulator`.
+2. Lancez :
+
+   ```bash
+   ./ios/build_ios.sh sim
+   ```
+
+   Le script ajoute la cible Rust, compile, crée `ios/build/MyChess.app`,
+   l'installe sur le simulateur démarré et lance l'app.
+
+### iPhone / iPad réel
+
+1. Il faut un compte Apple Developer (le compte gratuit suffit pour tester sur son
+   propre appareil, avec un profil valable 7 jours).
+2. Dans Xcode, créez un projet vide avec l'identifiant `com.claziosi.mychess` et
+   lancez-le une fois sur l'appareil : Xcode génère le profil de provisionnement.
+   Copiez ce fichier en `ios/embedded.mobileprovision` (on le trouve dans
+   `~/Library/Developer/Xcode/UserData/Provisioning Profiles/`).
+3. Trouvez votre identité de signature : `security find-identity -v -p codesigning`.
+4. Compilez et signez :
+
+   ```bash
+   IOS_SIGN_IDENTITY="Apple Development: Votre Nom (TEAMID)" ./ios/build_ios.sh device
+   ```
+
+5. Installez avec [ios-deploy](https://github.com/ios-control/ios-deploy)
+   (`brew install ios-deploy`) : `ios-deploy --bundle ios/build/MyChess.app`.
+
+Pour l'App Store, il faudra aussi des icônes et passer par Xcode/Transporter.
+
+## Intégration continue
+
+`.github/workflows/ci.yml` lance à chaque push et pull request :
+format + clippy + tests du moteur (Linux), compilation Windows et macOS, compilation
+iOS (sans signature) et construction de l'APK Android. Les exécutables et l'APK sont
+téléchargeables dans les artefacts de chaque exécution.

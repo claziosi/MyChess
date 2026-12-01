@@ -1,0 +1,32 @@
+[workspace]
+members = [".", "engine"]
+
+[package]
+name = "mychess"
+version = "0.1.0"
+edition = "2021"
+description = "Jeu d'echecs multiplateforme (Android, iOS, Windows, macOS) en Rust avec macroquad"
+license = "MIT"
+
+[dependencies]
+chess-engine = { path = "engine" }
+macroquad = "0.4"
+
+[profile.release]
+opt-level = 3
+
+# The engine search is CPU heavy: optimise it even in debug builds so the AI
+# stays responsive while developing.
+[profile.dev.package.chess-engine]
+opt-level = 3
+
+# ----- Android (cargo-quad-apk) -----------------------------------------------
+# Build: see README.md (section Android).
+[package.metadata.android]
+package_name = "com.claziosi.mychess"
+label = "MyChess"
+build_targets = ["armv7-linux-androideabi", "aarch64-linux-android", "x86_64-linux-android"]
+fullscreen = false
+
+[package.metadata.android.activity_attributes]
+"android:screenOrientation" = "userPortrait"
