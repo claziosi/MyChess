@@ -1331,7 +1331,14 @@ fn window_conf() -> Conf {
         window_width: 1100,
         window_height: 760,
         high_dpi: true,
-        sample_count: 8,
+        // Many phone GPUs offer no 8x (sometimes no) multisampled surface, and
+        // miniquad aborts when none matches: that was a black screen on
+        // Android. Desktop gets MSAA; mobiles have dense screens anyway.
+        sample_count: if cfg!(any(target_os = "android", target_os = "ios")) {
+            1
+        } else {
+            4
+        },
         window_resizable: true,
         ..Default::default()
     }
@@ -1339,6 +1346,11 @@ fn window_conf() -> Conf {
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    // Make panics visible in `adb logcat` / the console instead of a silent
+    // black screen.
+    std::panic::set_hook(Box::new(|info| {
+        macroquad::logging::error!("MyChess panic: {}", info);
+    }));
     let mut app = App::new();
     let mut gfx = Gfx {
         fonts: Fonts::load(),
