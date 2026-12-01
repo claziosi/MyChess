@@ -205,3 +205,85 @@ pub fn button(r: Rect, label: &str, font: &Font, size: f32, primary: bool) -> bo
     text_in(label, face, font, sz, color, true);
     hover && is_mouse_button_released(MouseButton::Left)
 }
+
+/// A selectable chip (toggle). Returns true when tapped (on release).
+pub fn chip(r: Rect, label: &str, font: &Font, size: f32, selected: bool) -> bool {
+    let mouse = Vec2::from(mouse_position());
+    let hover = r.contains(mouse);
+    let radius = r.h * 0.5;
+    let bg = match (selected, hover) {
+        (true, _) => BUTTON_PRIMARY,
+        (false, true) => BUTTON_HOVER,
+        (false, false) => BUTTON_BG,
+    };
+    rounded_rect(r, radius, bg);
+    if !selected {
+        rounded_outline(r, radius, 1.0, BRASS_SOFT);
+    }
+    let color = if selected {
+        Color::new(0.12, 0.08, 0.04, 1.0)
+    } else if hover {
+        BRASS
+    } else {
+        IVORY
+    };
+    let sz = fit_size(label, font, size, r.w * 0.9);
+    text_in(label, r, font, sz, color, true);
+    hover && is_mouse_button_released(MouseButton::Left)
+}
+
+/// Lays out chips left to right, wrapping to new rows.
+pub struct Flow {
+    pub x0: f32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub gap: f32,
+}
+
+impl Flow {
+    pub fn new(x: f32, y: f32, w: f32, h: f32, gap: f32) -> Flow {
+        Flow {
+            x0: x,
+            x,
+            y,
+            w,
+            h,
+            gap,
+        }
+    }
+
+    /// Next rectangle of width `cw` (wraps if the row is full).
+    pub fn next(&mut self, cw: f32) -> Rect {
+        let cw = cw.min(self.w);
+        if self.x > self.x0 && self.x + cw > self.x0 + self.w {
+            self.x = self.x0;
+            self.y += self.h + self.gap;
+        }
+        let r = Rect::new(self.x, self.y, cw, self.h);
+        self.x += cw + self.gap;
+        r
+    }
+
+    /// Bottom of the last row.
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+}
+
+/// Shortens `s` with an ellipsis so that it fits in `max_w`.
+pub fn ellipsize(s: &str, font: &Font, size: f32, max_w: f32) -> String {
+    if text_width(s, font, size) <= max_w {
+        return s.to_string();
+    }
+    let mut chars: Vec<char> = s.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let t: String = chars.iter().collect::<String>().trim_end().to_string() + "…";
+        if text_width(&t, font, size) <= max_w {
+            return t;
+        }
+    }
+    String::new()
+}
