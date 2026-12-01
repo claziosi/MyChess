@@ -19,7 +19,7 @@ struct State {
     own_book: bool,
     move_overhead: u64,
     /// An app difficulty level to imitate (ignores the clock), or full strength.
-    level: Option<Difficulty>,
+    level: Option<LevelSettings>,
 }
 
 impl State {
@@ -115,8 +115,7 @@ fn go(st: &mut State, args: &[&str]) {
         limits.hard_time = Some(Duration::from_millis(hard));
     }
 
-    if let Some(level) = st.level {
-        let s = level.settings();
+    if let Some(s) = st.level {
         limits = Limits {
             depth: s.depth,
             ..Limits::movetime(s.time)
@@ -141,7 +140,7 @@ fn go(st: &mut State, args: &[&str]) {
         st.searcher.take().unwrap()
     };
     searcher.set_stop_flag(stop);
-    searcher.set_noise(st.level.map_or(0, |l| l.settings().noise), seed());
+    searcher.set_noise(st.level.map_or(0, |l| l.noise), seed());
     st.running = Some(std::thread::spawn(move || {
         let r = searcher.search(&pos, &history, limits, |i| {
             let pv: Vec<String> = i.pv.iter().map(|m| m.to_uci()).collect();
@@ -197,7 +196,7 @@ fn main() {
                 println!("option name Hash type spin default 32 min 1 max 1024");
                 println!("option name OwnBook type check default true");
                 println!("option name Move Overhead type spin default 20 min 0 max 1000");
-                println!("option name Level type combo default Full var Full var Easy var Medium var Hard var Master");
+                println!("option name Strength type spin default 0 min 0 max 10");
                 println!("uciok");
             }
             "isready" => println!("readyok"),
@@ -219,10 +218,11 @@ fn main() {
                         st.searcher = None;
                     }
                     "ownbook" => st.own_book = value == "true",
-                    "level" => {
-                        st.level = Difficulty::ALL
-                            .into_iter()
-                            .find(|d| format!("{d:?}").eq_ignore_ascii_case(value))
+                    "strength" => {
+                        st.level = match value.parse::<u8>().unwrap_or(0) {
+                            0 => None,
+                            n => Some(ai::strength(n)),
+                        }
                     }
                     "move overhead" => st.move_overhead = value.parse().unwrap_or(20),
                     _ => {}

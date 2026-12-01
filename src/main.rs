@@ -3,15 +3,16 @@
 //! this crate handles layout, input and rendering.
 
 mod assets;
+mod opponents;
 mod ui;
 mod wood;
 
-use assets::{Fonts, PieceArt, PieceSet};
+use assets::{Fonts, PieceArt, PieceSet, Portraits};
 use chess_engine::{
-    Color as Side, Difficulty, DrawReason, Game, GameStatus, Move, MoveKind, Piece, PieceKind,
-    Searcher, Square,
+    Color as Side, DrawReason, Game, GameStatus, Move, MoveKind, Piece, PieceKind, Searcher, Square,
 };
 use macroquad::prelude::*;
+use opponents::OPPONENTS;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -37,7 +38,7 @@ enum Action {
     Undo,
     ToggleColor,
     ToggleMode,
-    ToggleLevel,
+    ChooseOpponent,
     TogglePieces,
     Flip,
 }
@@ -75,7 +76,10 @@ struct App {
     game: Game,
     mode: Mode,
     human: Side,
-    level: Difficulty,
+    /// Index in `OPPONENTS` of the computer opponent.
+    opponent: usize,
+    /// The opponent picker is shown.
+    picker_open: bool,
     piece_set: PieceSet,
     /// When true, black is shown at the bottom.
     flipped: bool,
@@ -100,6 +104,7 @@ struct App {
 struct Gfx {
     fonts: Fonts,
     art: PieceArt,
+    portraits: Portraits,
     board: Option<(u32, u32, Texture2D)>,
     backdrop: Option<(u32, u32, Texture2D)>,
 }
@@ -238,15 +243,6 @@ fn side_name(s: Side) -> &'static str {
     }
 }
 
-fn level_name(d: Difficulty) -> &'static str {
-    match d {
-        Difficulty::Easy => "Facile",
-        Difficulty::Medium => "Moyen",
-        Difficulty::Hard => "Difficile",
-        Difficulty::Master => "Maître",
-    }
-}
-
 /// Positions per second, in the French style: "850 k pos/s", "1,2 M pos/s".
 fn format_nps(nps: u64) -> String {
     if nps >= 1_000_000 {
@@ -282,7 +278,8 @@ impl App {
             game,
             mode: Mode::VsComputer,
             human: Side::White,
-            level: Difficulty::Medium,
+            opponent: 3,
+            picker_open: false,
             piece_set: PieceSet::Classic,
             flipped: false,
             selected: None,
@@ -356,7 +353,7 @@ impl App {
                 };
                 self.new_game();
             }
-            Action::ToggleLevel => self.level = self.level.next(),
+            Action::ChooseOpponent => self.picker_open = true,
             Action::TogglePieces => self.piece_set = self.piece_set.next(),
             Action::Flip => self.flipped = !self.flipped,
         }
@@ -406,7 +403,7 @@ impl App {
                 // Search on a background thread so the UI never freezes.
                 let pos = *self.game.position();
                 let history = self.game.history_hashes();
-                let level = self.level;
+                let level = chess_engine::strength(OPPONENTS[self.opponent].strength);
                 let stop = Arc::new(AtomicBool::new(false));
                 let (searcher, stats) = (self.searcher.clone(), self.stats.clone());
                 let job_stop = stop.clone();
@@ -725,7 +722,11 @@ impl App {
                 let stm = self.game.side_to_move();
                 let mut s = if self.mode == Mode::VsComputer && stm != self.human {
                     let dots = ((get_time() * 2.5) as usize % 3) + 1;
-                    format!("L'ordinateur réfléchit{}", ".".repeat(dots))
+                    format!(
+                        "{} réfléchit{}",
+                        OPPONENTS[self.opponent].name,
+                        ".".repeat(dots)
+                    )
                 } else if self.mode == Mode::VsComputer {
                     "À vous de jouer".to_string()
                 } else {
@@ -784,13 +785,18 @@ impl App {
                 ("Vous".to_string(), side_name(side).to_string())
             }
             Mode::VsComputer => {
-                let level = level_name(self.level).to_lowercase();
+                let o = &OPPONENTS[self.opponent];
                 let sub = match *self.stats.lock().unwrap() {
                     // Like analysis engines: speed and depth, kept discreet.
-                    Some(st) => format!("{level} · {} · prof. {}", format_nps(st.nps), st.depth),
-                    None => format!("{} · niveau {level}", side_name(side)),
+                    Some(st) => format!(
+                        "≈ {} Elo · {} · prof. {}",
+                        o.elo,
+                        format_nps(st.nps),
+                        st.depth
+                    ),
+                    None => format!("{} · ≈ {} Elo", side_name(side), o.elo),
                 };
-                ("Ordinateur".to_string(), sub)
+                (o.name.to_string(), sub)
             }
         }
     }
@@ -815,6 +821,14 @@ impl App {
                 Color::new(0.30, 0.19, 0.11, 1.0)
             },
         );
+        if self.mode == Mode::VsComputer && side != self.human {
+            let tex = gfx.portraits.texture(self.opponent, av);
+            draw_texture(tex, c.x - av / 2.0, c.y - av / 2.0, WHITE);
+        } else {
+            let king = Piece::new(side, PieceKind::King);
+            let ks = av * 0.78;
+            self.draw_piece(gfx, king, c - vec2(ks / 2.0, ks / 2.0), ks, 1.0);
+        }
         draw_circle_lines(
             c.x,
             c.y,
@@ -822,9 +836,6 @@ impl App {
             1.5,
             if active { BRASS } else { BRASS_SOFT },
         );
-        let king = Piece::new(side, PieceKind::King);
-        let ks = av * 0.78;
-        self.draw_piece(gfx, king, c - vec2(ks / 2.0, ks / 2.0), ks, 1.0);
 
         let (name, sub) = self.player_label(side);
         let tx = r.x + pad * 2.0 + av;
@@ -954,8 +965,8 @@ impl App {
                 false,
             ));
             b.push((
-                format!("Niveau : {}", level_name(self.level)),
-                Action::ToggleLevel,
+                format!("Adversaire : {}", OPPONENTS[self.opponent].name),
+                Action::ChooseOpponent,
                 false,
             ));
         }
@@ -1272,6 +1283,162 @@ impl App {
     }
 
     /// End-of-game card over the board. Returns true if it consumed a click.
+    /// The opponent picker: a card per character. Returns true while it is open
+    /// (it then takes all input).
+    fn draw_picker(&mut self, l: &Layout, gfx: &mut Gfx) -> bool {
+        if !self.picker_open {
+            return false;
+        }
+        let (w, h) = (screen_width(), screen_height());
+        let u = l.unit;
+        draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
+        let m = (w.min(h) * 0.03).max(8.0);
+        let pw = (w - 2.0 * m).min(u * 70.0);
+        let panel = Rect::new((w - pw) / 2.0, m, pw, h - 2.0 * m);
+        soft_shadow(panel, u, u * 1.5, vec2(0.0, u * 0.5), 0.6);
+        rounded_rect(panel, u * 0.8, Color::new(0.11, 0.085, 0.065, 0.97));
+        rounded_outline(panel, u * 0.8, 1.0, BRASS_SOFT);
+
+        let title = "Choisissez votre adversaire";
+        let tsize = fit_size(title, &gfx.fonts.title, u * 1.7, panel.w - u * 6.0);
+        text_in(
+            title,
+            Rect::new(
+                panel.x + u * 3.0,
+                panel.y + u * 0.6,
+                panel.w - u * 6.0,
+                u * 2.6,
+            ),
+            &gfx.fonts.title,
+            tsize,
+            BRASS,
+            true,
+        );
+        let close = Rect::new(
+            panel.x + panel.w - u * 3.0,
+            panel.y + u * 0.8,
+            u * 2.2,
+            u * 2.2,
+        );
+        let mouse = Vec2::from(mouse_position());
+        let released = is_mouse_button_released(MouseButton::Left);
+        let mut closing = button(close, "×", &gfx.fonts.bold, u * 1.4, false)
+            || is_key_pressed(KeyCode::Escape)
+            || (released && !panel.contains(mouse));
+
+        // Grid of cards.
+        let cols = if panel.w > u * 44.0 { 2 } else { 1 };
+        let rows = OPPONENTS.len().div_ceil(cols);
+        let gap = u * 0.6;
+        let grid = Rect::new(
+            panel.x + u,
+            panel.y + u * 3.6,
+            panel.w - 2.0 * u,
+            panel.h - u * 4.6,
+        );
+        let cw = (grid.w - gap * (cols as f32 - 1.0)) / cols as f32;
+        let ch = ((grid.h - gap * (rows as f32 - 1.0)) / rows as f32).min(u * 7.0);
+        for (i, o) in OPPONENTS.iter().enumerate() {
+            let (col, row) = (i / rows, i % rows);
+            let r = Rect::new(
+                grid.x + col as f32 * (cw + gap),
+                grid.y + row as f32 * (ch + gap),
+                cw,
+                ch,
+            );
+            let hover = r.contains(mouse);
+            let chosen = i == self.opponent;
+            rounded_rect(
+                r,
+                ch * 0.18,
+                if hover {
+                    Color::new(1.0, 0.92, 0.78, 0.10)
+                } else {
+                    CARD_BG
+                },
+            );
+            if chosen {
+                rounded_outline(r, ch * 0.18, 1.5, BRASS);
+            }
+            let pad = ch * 0.12;
+            let av = ch - 2.0 * pad;
+            let tex = gfx.portraits.texture(i, av);
+            draw_texture(tex, r.x + pad, r.y + pad, WHITE);
+            draw_circle_lines(
+                r.x + pad + av / 2.0,
+                r.y + pad + av / 2.0,
+                av / 2.0,
+                1.5,
+                if chosen { BRASS } else { BRASS_SOFT },
+            );
+            let tx = r.x + pad * 2.0 + av;
+            let tw = r.x + r.w - pad - tx;
+            let elo = format!("≈ {}", o.elo);
+            let nsize = (u * 1.0).min(ch * 0.24).round();
+            let ssize = (u * 0.8).min(ch * 0.19).round();
+            let elo_w = text_width(&elo, &gfx.fonts.bold, ssize);
+            let name_size = fit_size(o.name, &gfx.fonts.bold, nsize, tw - elo_w - pad);
+            let lines_h = if ch > u * 4.6 { 3.0 } else { 2.0 };
+            let top = r.y + (ch - (nsize + ssize * 1.35 * (lines_h - 1.0))) / 2.0;
+            let y = top + nsize * 0.8;
+            text(
+                o.name,
+                tx,
+                y,
+                &gfx.fonts.bold,
+                name_size,
+                if chosen { BRASS } else { IVORY },
+            );
+            text(
+                &elo,
+                r.x + r.w - pad - elo_w,
+                y,
+                &gfx.fonts.bold,
+                ssize,
+                BRASS,
+            );
+            let t_size = fit_size(o.title, &gfx.fonts.regular, ssize, tw);
+            text(
+                o.title,
+                tx,
+                y + ssize * 1.45,
+                &gfx.fonts.regular,
+                t_size,
+                MUTED,
+            );
+            if lines_h > 2.0 {
+                let bio = wrap(o.bio, &gfx.fonts.regular, ssize * 0.92, tw);
+                if let Some(line) = bio.first() {
+                    let line = if bio.len() > 1 {
+                        format!("{line}…")
+                    } else {
+                        line.clone()
+                    };
+                    text(
+                        &line,
+                        tx,
+                        y + ssize * 2.8,
+                        &gfx.fonts.regular,
+                        ssize * 0.92,
+                        Color::new(0.72, 0.66, 0.58, 0.75),
+                    );
+                }
+            }
+            if hover && released {
+                if i != self.opponent || self.mode != Mode::VsComputer {
+                    self.opponent = i;
+                    self.mode = Mode::VsComputer;
+                    self.new_game();
+                }
+                closing = true;
+            }
+        }
+        if closing {
+            self.picker_open = false;
+        }
+        true
+    }
+
     fn draw_result(&mut self, l: &Layout, gfx: &Gfx) -> bool {
         let status = self.game.status();
         if !status.is_over() || self.result_dismissed {
@@ -1299,7 +1466,7 @@ impl App {
                     Mode::VsComputer if winner == self.human => {
                         "Bravo, vous avez gagné !".to_string()
                     }
-                    Mode::VsComputer => "L'ordinateur l'emporte.".to_string(),
+                    Mode::VsComputer => format!("{} l'emporte.", OPPONENTS[self.opponent].name),
                     Mode::TwoPlayers => format!("Les {} gagnent.", side_name(winner)),
                 };
                 ("Échec et mat".to_string(), sub)
@@ -1408,6 +1575,7 @@ async fn main() {
     let mut gfx = Gfx {
         fonts: Fonts::load(),
         art: PieceArt::load(),
+        portraits: Portraits::load(&OPPONENTS.map(|o| o.portrait)),
         board: None,
         backdrop: None,
     };
@@ -1426,8 +1594,9 @@ async fn main() {
             },
         );
 
-        let overlay_open =
-            app.promotion.is_some() || (app.game.status().is_over() && !app.result_dismissed);
+        let overlay_open = app.picker_open
+            || app.promotion.is_some()
+            || (app.game.status().is_over() && !app.result_dismissed);
         if !overlay_open {
             app.handle_board_input(&layout);
         }
@@ -1436,8 +1605,11 @@ async fn main() {
         app.draw_board(&layout, &mut gfx);
         let action = app.draw_panels(&layout, &mut gfx);
         app.draw_promotion(&layout, &mut gfx);
-        let consumed = app.draw_result(&layout, &gfx);
-        if let Some(a) = action.filter(|_| app.promotion.is_none() && !consumed) {
+        let picker_was_open = app.picker_open;
+        let consumed = !picker_was_open && app.draw_result(&layout, &gfx);
+        app.draw_picker(&layout, &mut gfx);
+        if let Some(a) = action.filter(|_| app.promotion.is_none() && !consumed && !picker_was_open)
+        {
             app.apply(a);
         }
 
