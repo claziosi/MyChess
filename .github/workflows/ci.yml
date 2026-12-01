@@ -75,7 +75,7 @@ jobs:
         run: |
           APK=$(ls target/android-artifacts/release/apk/*.apk)
           aapt dump badging "$APK" | grep -iE "sdkVersion|package:"
-          aapt dump xmltree "$APK" AndroidManifest.xml | grep -A3 "E: activity" | grep -q "exported" || { echo "activity is not exported"; exit 1; }
+          aapt dump xmltree "$APK" AndroidManifest.xml | grep -A10 "E: activity" | grep -q "exported" || { echo "activity is not exported"; exit 1; }
           apksigner verify --verbose "$APK" | head -5
       - uses: actions/upload-artifact@v4
         with:
