@@ -6,7 +6,7 @@
 use crate::eval::evaluate;
 use crate::position::{MoveList, Position};
 use crate::types::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -83,11 +83,69 @@ const UPPER: u8 = 2;
 
 #[derive(Clone, Copy, Default)]
 struct Entry {
-    key: u64,
     score: i32,
     mv: u16,
     depth: i8,
     flag: u8,
+}
+
+impl Entry {
+    fn encode(self) -> u64 {
+        self.score as u32 as u64
+            | (self.mv as u64) << 32
+            | (self.depth as u8 as u64) << 48
+            | (self.flag as u64) << 56
+    }
+    fn decode(d: u64) -> Entry {
+        Entry {
+            score: d as u32 as i32,
+            mv: (d >> 32) as u16,
+            depth: (d >> 48) as u8 as i8,
+            flag: (d >> 56) as u8,
+        }
+    }
+}
+
+/// Transposition table shared by all search threads, without locks: each
+/// slot stores `key ^ data` and `data`, so a torn write is simply a miss.
+pub struct Tt {
+    slots: Vec<[AtomicU64; 2]>,
+    mask: usize,
+}
+
+impl Tt {
+    fn new(mb: usize) -> Tt {
+        let entries = (mb.max(1) * 1024 * 1024 / 16).next_power_of_two() / 2;
+        Tt {
+            slots: (0..entries)
+                .map(|_| [AtomicU64::new(0), AtomicU64::new(0)])
+                .collect(),
+            mask: entries - 1,
+        }
+    }
+
+    fn clear(&self) {
+        for s in &self.slots {
+            s[0].store(0, Ordering::Relaxed);
+            s[1].store(0, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    fn probe(&self, key: u64) -> Option<Entry> {
+        let s = &self.slots[key as usize & self.mask];
+        let data = s[1].load(Ordering::Relaxed);
+        let k = s[0].load(Ordering::Relaxed);
+        (k ^ data == key && data != 0).then(|| Entry::decode(data))
+    }
+
+    #[inline]
+    fn store(&self, key: u64, e: Entry) {
+        let s = &self.slots[key as usize & self.mask];
+        let data = e.encode();
+        s[0].store(key ^ data, Ordering::Relaxed);
+        s[1].store(data, Ordering::Relaxed);
+    }
 }
 
 fn pack(m: Move) -> u16 {
@@ -189,9 +247,15 @@ pub fn see(pos: &Position, m: Move) -> i32 {
 
 // ----- the searcher -------------------------------------------------------------
 
-pub struct Searcher {
-    tt: Vec<Entry>,
-    tt_mask: usize,
+/// The state of one search thread.
+struct Worker {
+    tt: Arc<Tt>,
+    id: usize,
+    /// Nodes of all threads (each flushes its own count regularly).
+    shared_nodes: Arc<AtomicU64>,
+    flushed: u64,
+    /// Set by the main thread when it is done, to stop the helpers.
+    abort: Arc<AtomicBool>,
     killers: [[Option<Move>; 2]; MAX_PLY + 1],
     /// Butterfly history `[color][from][to]`.
     history: Box<[[[i32; 64]; 64]; 2]>,
@@ -221,20 +285,20 @@ const NO_MOVE: Move = Move {
     kind: MoveKind::Normal,
 };
 
-impl Searcher {
-    /// Creates a searcher with a transposition table of about `tt_mb` MB.
-    pub fn new(tt_mb: usize) -> Searcher {
-        let entries =
-            (tt_mb.max(1) * 1024 * 1024 / std::mem::size_of::<Entry>()).next_power_of_two() / 2;
+impl Worker {
+    fn new(id: usize, tt: Arc<Tt>, shared_nodes: Arc<AtomicU64>, abort: Arc<AtomicBool>) -> Worker {
         let mut lmr = [[0u8; 64]; 64];
         for (d, row) in lmr.iter_mut().enumerate().skip(1) {
             for (m, r) in row.iter_mut().enumerate().skip(1) {
                 *r = (0.75 + (d as f64).ln() * (m as f64).ln() / 2.25) as u8;
             }
         }
-        Searcher {
-            tt: vec![Entry::default(); entries],
-            tt_mask: entries - 1,
+        Worker {
+            tt,
+            id,
+            shared_nodes,
+            flushed: 0,
+            abort,
             killers: [[None; 2]; MAX_PLY + 1],
             history: Box::new([[[0; 64]; 64]; 2]),
             lmr,
@@ -254,19 +318,9 @@ impl Searcher {
         }
     }
 
-    /// Clears the transposition table and move-ordering statistics (new game).
-    pub fn clear(&mut self) {
-        self.tt.iter_mut().for_each(|e| *e = Entry::default());
+    fn clear(&mut self) {
         *self.history = [[[0; 64]; 64]; 2];
         self.killers = [[None; 2]; MAX_PLY + 1];
-    }
-
-    /// Adds a pseudo-random term of up to `amplitude` centipawns to every
-    /// evaluation (0 = full strength). The same position always gets the same
-    /// noise for a given seed, so the search stays consistent.
-    pub fn set_noise(&mut self, amplitude: i32, seed: u64) {
-        self.noise = amplitude.max(0);
-        self.noise_seed = seed;
     }
 
     #[inline]
@@ -282,43 +336,38 @@ impl Searcher {
         e + (z % span) as i32 - self.noise
     }
 
-    /// The flag that aborts the running search when set.
-    pub fn stop_flag(&self) -> Arc<AtomicBool> {
-        self.stop.clone()
-    }
-
-    pub fn set_stop_flag(&mut self, flag: Arc<AtomicBool>) {
-        self.stop = flag;
-    }
-
     fn tt_probe(&self, key: u64) -> Option<Entry> {
-        let e = self.tt[key as usize & self.tt_mask];
-        (e.key == key).then_some(e)
+        self.tt.probe(key)
     }
 
-    fn tt_store(
-        &mut self,
-        key: u64,
-        depth: i32,
-        score: i32,
-        flag: u8,
-        mv: Option<Move>,
-        ply: usize,
-    ) {
-        let slot = &mut self.tt[key as usize & self.tt_mask];
-        if slot.key != key || depth >= slot.depth as i32 - 2 || flag == EXACT {
-            let packed = match mv {
-                Some(m) => pack(m),
-                None if slot.key == key => slot.mv,
-                None => 0,
+    /// Nodes searched by all threads so far.
+    fn total_nodes(&self) -> u64 {
+        self.shared_nodes.load(Ordering::Relaxed) + self.nodes - self.flushed
+    }
+
+    fn flush_nodes(&mut self) {
+        self.shared_nodes
+            .fetch_add(self.nodes - self.flushed, Ordering::Relaxed);
+        self.flushed = self.nodes;
+    }
+
+    fn tt_store(&self, key: u64, depth: i32, score: i32, flag: u8, mv: Option<Move>, ply: usize) {
+        let old = self.tt.probe(key);
+        if old.is_none_or(|o| depth >= o.depth as i32 - 2 || flag == EXACT) {
+            let packed = match (mv, old) {
+                (Some(m), _) => pack(m),
+                (None, Some(o)) => o.mv,
+                (None, None) => 0,
             };
-            *slot = Entry {
+            self.tt.store(
                 key,
-                score: score_to_tt(score, ply),
-                mv: packed,
-                depth: depth.clamp(-1, 127) as i8,
-                flag,
-            };
+                Entry {
+                    score: score_to_tt(score, ply),
+                    mv: packed,
+                    depth: depth.clamp(-1, 127) as i8,
+                    flag,
+                },
+            );
         }
     }
 
@@ -330,8 +379,10 @@ impl Searcher {
         if !self.can_stop || self.nodes & 1023 != 0 {
             return false;
         }
+        self.flush_nodes();
         if self.stop.load(Ordering::Relaxed)
-            || self.limits.nodes.is_some_and(|n| self.nodes >= n)
+            || self.abort.load(Ordering::Relaxed)
+            || self.limits.nodes.is_some_and(|n| self.total_nodes() >= n)
             || self
                 .limits
                 .hard_time
@@ -356,9 +407,7 @@ impl Searcher {
         false
     }
 
-    /// Runs an iterative-deepening search. `game_history` holds the hashes of
-    /// the positions played before `pos` (oldest first), for repetitions.
-    pub fn search(
+    fn search(
         &mut self,
         pos: &Position,
         game_history: &[u64],
@@ -368,6 +417,7 @@ impl Searcher {
         self.start = Instant::now();
         self.limits = limits;
         self.nodes = 0;
+        self.flushed = 0;
         self.stopped = false;
         self.can_stop = false;
         self.hist.clear();
@@ -404,7 +454,11 @@ impl Searcher {
             .unwrap_or(MAX_PLY as u32 - 10)
             .min(MAX_PLY as u32 - 10);
         let mut prev = 0;
-        for depth in 1..=max_depth {
+        for iter in 1..=max_depth {
+            // Lazy SMP: half of the helper threads search one ply deeper, so
+            // the threads explore the tree in a different order and share
+            // what they find through the hash table.
+            let depth = (iter + (self.id as u32 & 1)).min(max_depth);
             self.seldepth = 0;
             let mut window = 25;
             let (mut alpha, mut beta) = if depth >= 5 {
@@ -433,7 +487,7 @@ impl Searcher {
             };
             // A depth-1 search is always completed so there is a move.
             self.can_stop = true;
-            if self.stopped {
+            if self.stopped || self.abort.load(Ordering::Relaxed) {
                 break;
             }
             prev = score;
@@ -441,7 +495,7 @@ impl Searcher {
             result = SearchResult {
                 best_move: pv.first().copied().or(result.best_move),
                 score,
-                nodes: self.nodes,
+                nodes: self.total_nodes(),
                 depth,
                 pv: pv.clone(),
             };
@@ -449,7 +503,7 @@ impl Searcher {
                 depth,
                 seldepth: self.seldepth as u32,
                 score,
-                nodes: self.nodes,
+                nodes: self.total_nodes(),
                 time: self.start.elapsed(),
                 pv,
             });
@@ -461,7 +515,7 @@ impl Searcher {
                     break;
                 }
             }
-            if limits.nodes.is_some_and(|n| self.nodes >= n) {
+            if limits.nodes.is_some_and(|n| self.total_nodes() >= n) {
                 break;
             }
             // Only one legal move, or a forced mate already found.
@@ -471,13 +525,9 @@ impl Searcher {
                 break;
             }
         }
-        result.nodes = self.nodes;
+        self.flush_nodes();
+        result.nodes = self.shared_nodes.load(Ordering::Relaxed);
         result
-    }
-
-    /// Nodes searched so far by the current / last search.
-    pub fn nodes(&self) -> u64 {
-        self.nodes
     }
 
     fn score_moves(
@@ -851,5 +901,141 @@ impl Searcher {
             return -MATE + ply as i32;
         }
         best
+    }
+}
+
+// ----- the public searcher: one or more threads --------------------------------
+
+/// The engine's search, on one or several threads sharing a hash table
+/// ("Lazy SMP"). Keep it between moves so the hash table stays useful.
+pub struct Searcher {
+    tt: Arc<Tt>,
+    tt_mb: usize,
+    workers: Vec<Worker>,
+    shared_nodes: Arc<AtomicU64>,
+    abort: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    noise: (i32, u64),
+    last_nodes: u64,
+}
+
+impl Searcher {
+    /// Creates a one-thread searcher with a hash table of about `tt_mb` MB.
+    pub fn new(tt_mb: usize) -> Searcher {
+        let tt = Arc::new(Tt::new(tt_mb));
+        let shared_nodes = Arc::new(AtomicU64::new(0));
+        let abort = Arc::new(AtomicBool::new(false));
+        let mut s = Searcher {
+            workers: Vec::new(),
+            tt,
+            tt_mb,
+            shared_nodes,
+            abort,
+            stop: Arc::new(AtomicBool::new(false)),
+            noise: (0, 0),
+            last_nodes: 0,
+        };
+        s.set_threads(1);
+        s
+    }
+
+    /// Number of search threads (at least 1).
+    pub fn threads(&self) -> usize {
+        self.workers.len()
+    }
+
+    pub fn set_threads(&mut self, n: usize) {
+        let n = n.clamp(1, 256);
+        self.workers.truncate(n);
+        while self.workers.len() < n {
+            let mut w = Worker::new(
+                self.workers.len(),
+                self.tt.clone(),
+                self.shared_nodes.clone(),
+                self.abort.clone(),
+            );
+            w.stop = self.stop.clone();
+            self.workers.push(w);
+        }
+    }
+
+    /// Size of the hash table in MB.
+    pub fn hash_mb(&self) -> usize {
+        self.tt_mb
+    }
+
+    /// Clears the hash table and move-ordering statistics (new game).
+    pub fn clear(&mut self) {
+        self.tt.clear();
+        for w in &mut self.workers {
+            w.clear();
+        }
+    }
+
+    /// Adds a pseudo-random term of up to `amplitude` centipawns to every
+    /// evaluation (0 = full strength). The same position always gets the same
+    /// noise for a given seed, so the search stays consistent.
+    pub fn set_noise(&mut self, amplitude: i32, seed: u64) {
+        self.noise = (amplitude.max(0), seed);
+    }
+
+    /// The flag that aborts the running search when set.
+    pub fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
+    }
+
+    pub fn set_stop_flag(&mut self, flag: Arc<AtomicBool>) {
+        for w in &mut self.workers {
+            w.stop = flag.clone();
+        }
+        self.stop = flag;
+    }
+
+    /// Nodes searched by the last search (all threads).
+    pub fn nodes(&self) -> u64 {
+        self.last_nodes
+    }
+
+    /// Runs an iterative-deepening search. `game_history` holds the hashes of
+    /// the positions played before `pos` (oldest first), for repetitions.
+    /// `report` is called by the main thread after each completed iteration.
+    pub fn search(
+        &mut self,
+        pos: &Position,
+        game_history: &[u64],
+        limits: Limits,
+        report: impl FnMut(&Info),
+    ) -> SearchResult {
+        self.shared_nodes.store(0, Ordering::Relaxed);
+        self.abort.store(false, Ordering::Relaxed);
+        let (amp, seed) = self.noise;
+        for w in &mut self.workers {
+            w.noise = amp;
+            w.noise_seed = seed;
+        }
+        let abort = self.abort.clone();
+        let (main, helpers) = self.workers.split_first_mut().expect("one worker");
+        let result = std::thread::scope(|scope| {
+            for h in helpers.iter_mut() {
+                // Helpers have no depth or node limit of their own: they run
+                // until the main thread is done.
+                let helper_limits = Limits {
+                    depth: limits.depth.map(|d| d + 1),
+                    nodes: None,
+                    ..limits
+                };
+                scope.spawn(move || {
+                    h.search(pos, game_history, helper_limits, |_| {});
+                });
+            }
+            let r = main.search(pos, game_history, limits, report);
+            abort.store(true, Ordering::Relaxed);
+            r
+        });
+        self.last_nodes = self.shared_nodes.load(Ordering::Relaxed);
+        SearchResult {
+            nodes: self.last_nodes,
+            ..result
+        }
     }
 }

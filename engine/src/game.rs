@@ -126,6 +126,61 @@ impl Game {
         true
     }
 
+    /// Number of moves (plies) played.
+    pub fn ply_count(&self) -> usize {
+        self.moves.len()
+    }
+
+    /// Position after `ply` moves (0 = the initial position).
+    pub fn position_at(&self, ply: usize) -> &Position {
+        &self.positions[ply.min(self.moves.len())]
+    }
+
+    /// The game in PGN. `tags` are written in order after the mandatory
+    /// Event/Site/Date/Round/White/Black ones the caller provides; `result`
+    /// is "1-0", "0-1", "1/2-1/2" or "*".
+    pub fn to_pgn(&self, tags: &[(&str, String)], result: &str) -> String {
+        let mut s = String::new();
+        for (k, v) in tags {
+            s.push_str(&format!("[{k} \"{}\"]\n", v.replace('"', "'")));
+        }
+        s.push_str(&format!("[Result \"{result}\"]\n"));
+        let start = &self.positions[0];
+        if *start != Position::start() {
+            s.push_str(&format!("[SetUp \"1\"]\n[FEN \"{}\"]\n", start.to_fen()));
+        }
+        s.push('\n');
+        let mut line = String::new();
+        let mut number = start.fullmove_number();
+        let mut white = start.side_to_move() == Color::White;
+        let mut tokens = Vec::new();
+        for (i, san) in self.sans.iter().enumerate() {
+            if white {
+                tokens.push(format!("{number}."));
+            } else if i == 0 {
+                tokens.push(format!("{number}..."));
+            }
+            tokens.push(san.clone());
+            if !white {
+                number += 1;
+            }
+            white = !white;
+        }
+        tokens.push(result.to_string());
+        for t in tokens {
+            if line.len() + t.len() + 1 > 79 {
+                s.push_str(line.trim_end());
+                s.push('\n');
+                line.clear();
+            }
+            line.push_str(&t);
+            line.push(' ');
+        }
+        s.push_str(line.trim_end());
+        s.push_str("\n\n");
+        s
+    }
+
     /// Hashes of the positions before the current one (oldest first), for
     /// the engine's repetition detection.
     pub fn history_hashes(&self) -> Vec<u64> {

@@ -16,6 +16,7 @@ struct State {
     running: Option<JoinHandle<Searcher>>,
     stop: Arc<AtomicBool>,
     hash_mb: usize,
+    threads: usize,
     own_book: bool,
     move_overhead: u64,
     /// An app difficulty level to imitate (ignores the clock), or full strength.
@@ -32,7 +33,12 @@ impl State {
     fn searcher(&mut self) -> &mut Searcher {
         self.wait();
         let mb = self.hash_mb;
-        self.searcher.get_or_insert_with(|| Searcher::new(mb))
+        let threads = self.threads;
+        self.searcher.get_or_insert_with(|| {
+            let mut s = Searcher::new(mb);
+            s.set_threads(threads);
+            s
+        })
     }
 }
 
@@ -180,6 +186,7 @@ fn main() {
         running: None,
         stop: Arc::new(AtomicBool::new(false)),
         hash_mb: 32,
+        threads: 1,
         own_book: true,
         move_overhead: 20,
         level: None,
@@ -194,6 +201,7 @@ fn main() {
                 println!("id name MyChess {}", env!("CARGO_PKG_VERSION"));
                 println!("id author claziosi");
                 println!("option name Hash type spin default 32 min 1 max 1024");
+                println!("option name Threads type spin default 1 min 1 max 256");
                 println!("option name OwnBook type check default true");
                 println!("option name Move Overhead type spin default 20 min 0 max 1000");
                 println!("option name Strength type spin default 0 min 0 max 10");
@@ -216,6 +224,13 @@ fn main() {
                         st.wait();
                         st.hash_mb = value.parse().unwrap_or(32);
                         st.searcher = None;
+                    }
+                    "threads" => {
+                        st.wait();
+                        st.threads = value.parse().unwrap_or(1);
+                        if let Some(s) = st.searcher.as_mut() {
+                            s.set_threads(st.threads);
+                        }
                     }
                     "ownbook" => st.own_book = value == "true",
                     "strength" => {
