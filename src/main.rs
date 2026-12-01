@@ -1,30 +1,25 @@
 //! MyChess: a cross-platform chess game (Android, iOS, Windows, macOS, Linux)
 //! written in Rust with macroquad. All rules live in the `chess-engine` crate;
-//! this file only handles layout, input and rendering.
+//! this crate handles layout, input and rendering.
 
-mod pieces;
+mod assets;
+mod ui;
+mod wood;
 
+use assets::{Fonts, PieceArt, PieceSet};
 use chess_engine::{
-    Color as Side, Difficulty, DrawReason, Game, GameStatus, Move, PieceKind, Square,
+    Color as Side, Difficulty, DrawReason, Game, GameStatus, Move, MoveKind, Piece, PieceKind,
+    Square,
 };
 use macroquad::prelude::*;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use ui::*;
 
-// ----- palette ---------------------------------------------------------------
-
-const BG: Color = Color::new(0.13, 0.14, 0.16, 1.0);
-const PANEL: Color = Color::new(0.19, 0.20, 0.23, 1.0);
-const LIGHT_SQ: Color = Color::new(0.93, 0.85, 0.71, 1.0);
-const DARK_SQ: Color = Color::new(0.71, 0.53, 0.39, 1.0);
-const LAST_MOVE: Color = Color::new(0.95, 0.85, 0.25, 0.45);
-const SELECTED: Color = Color::new(0.35, 0.75, 0.35, 0.55);
-const HINT: Color = Color::new(0.10, 0.10, 0.10, 0.28);
-const CHECK: Color = Color::new(0.90, 0.15, 0.15, 0.65);
-const TEXT: Color = Color::new(0.93, 0.93, 0.93, 1.0);
-const TEXT_DIM: Color = Color::new(0.65, 0.66, 0.70, 1.0);
-const BUTTON: Color = Color::new(0.28, 0.30, 0.35, 1.0);
-const BUTTON_HOVER: Color = Color::new(0.36, 0.39, 0.45, 1.0);
-const ACCENT: Color = Color::new(0.38, 0.62, 0.90, 1.0);
+const MOVE_ANIM_SECS: f64 = 0.22;
+/// Portrait layout: height (in text units) of the status + moves block and
+/// of the button grid under the board.
+const PORTRAIT_INFO_UNITS: f32 = 3.6;
+const PORTRAIT_BUTTONS_UNITS: f32 = 8.6;
 
 // ----- state -----------------------------------------------------------------
 
@@ -41,6 +36,7 @@ enum Action {
     ToggleColor,
     ToggleMode,
     ToggleLevel,
+    TogglePieces,
     Flip,
 }
 
@@ -49,11 +45,18 @@ struct AiJob {
     started: f64,
 }
 
+/// Pieces sliding from one square to another.
+struct Anim {
+    slides: Vec<(Piece, Square, Square)>,
+    start: f64,
+}
+
 struct App {
     game: Game,
     mode: Mode,
     human: Side,
     level: Difficulty,
+    piece_set: PieceSet,
     /// When true, black is shown at the bottom.
     flipped: bool,
     selected: Option<Square>,
@@ -64,56 +67,174 @@ struct App {
     promotion: Option<(Square, Square)>,
     /// The promotion picker ignores the tap that opened it.
     promotion_armed: bool,
+    /// The end-of-game card was closed by the user.
+    result_dismissed: bool,
     ai: Option<AiJob>,
+    anim: Option<Anim>,
+}
+
+/// Graphics resources that depend on the screen size.
+struct Gfx {
+    fonts: Fonts,
+    art: PieceArt,
+    board: Option<(u32, u32, Texture2D)>,
+    backdrop: Option<(u32, u32, Texture2D)>,
+}
+
+impl Gfx {
+    fn board(&mut self, sq: u32, border: u32) -> &Texture2D {
+        let stale = self
+            .board
+            .as_ref()
+            .is_none_or(|(s, b, _)| *s != sq || *b != border);
+        if stale {
+            self.board = Some((sq, border, wood::board_texture(sq, border)));
+        }
+        &self.board.as_ref().unwrap().2
+    }
+
+    fn backdrop(&mut self, w: u32, h: u32) -> &Texture2D {
+        let stale = self
+            .backdrop
+            .as_ref()
+            .is_none_or(|(bw, bh, _)| *bw != w || *bh != h);
+        if stale {
+            self.backdrop = Some((w, h, wood::backdrop_texture(w, h)));
+        }
+        &self.backdrop.as_ref().unwrap().2
+    }
 }
 
 /// Screen geometry computed every frame (handles rotation and resizing).
 struct Layout {
+    portrait: bool,
+    /// Top-left of the 8x8 playing area.
     board_x: f32,
     board_y: f32,
     sq: f32,
+    border: f32,
+    /// Base text size.
+    unit: f32,
+    /// Landscape: side panel. Portrait: area below the board.
     panel: Rect,
-    font: f32,
+    /// Player strips (top = opponent side of the board).
+    top_strip: Rect,
+    bottom_strip: Rect,
 }
 
 impl Layout {
     fn compute() -> Layout {
         let (w, h) = (screen_width(), screen_height());
-        let margin = (w.min(h) * 0.03).max(6.0);
-        if w > h * 1.15 {
+        let m = (w.min(h) * 0.025).max(8.0);
+        if w > h * 1.1 {
             // Landscape: board on the left, panel on the right.
-            let panel_w = (w * 0.32).clamp(220.0, 480.0);
-            let board = (h - 2.0 * margin).min(w - panel_w - 3.0 * margin);
-            let sq = (board / 8.0).floor();
-            let board_x = margin + ((w - panel_w - 3.0 * margin) - sq * 8.0) / 2.0;
-            let board_y = (h - sq * 8.0) / 2.0;
-            let panel = Rect::new(w - panel_w - margin, margin, panel_w, h - 2.0 * margin);
+            let panel_w = (w * 0.31).clamp(260.0, 460.0);
+            let avail_w = w - panel_w - 3.0 * m;
+            let avail_h = h - 2.0 * m;
+            let total = avail_w.min(avail_h);
+            let sq = (total / (8.0 + 2.0 * 0.42)).floor();
+            let border = (sq * 0.42).floor();
+            let size = 8.0 * sq + 2.0 * border;
+            let bx = (m + (avail_w - size) / 2.0).floor();
+            let by = ((h - size) / 2.0).floor();
+            let panel = Rect::new(w - panel_w - m, m, panel_w, h - 2.0 * m);
+            let unit = (panel_w / 17.0).clamp(13.0, 26.0).round();
+            let strip_h = unit * 3.0;
             Layout {
-                board_x,
-                board_y,
+                portrait: false,
+                board_x: bx + border,
+                board_y: by + border,
                 sq,
+                border,
+                unit,
                 panel,
-                font: (sq * 0.36).clamp(14.0, 34.0),
+                top_strip: Rect::new(
+                    panel.x + unit,
+                    panel.y + unit * 4.2,
+                    panel.w - 2.0 * unit,
+                    strip_h,
+                ),
+                bottom_strip: Rect::new(panel.x + unit, 0.0, panel.w - 2.0 * unit, strip_h),
             }
         } else {
-            // Portrait (phones): board on top, panel underneath.
-            let panel_h = (h * 0.30).max(170.0);
-            let top = margin * 2.0; // leave room for status bars / notches
-            let board = (w - 2.0 * margin).min(h - panel_h - top - margin);
-            let sq = (board / 8.0).floor();
-            let board_x = (w - sq * 8.0) / 2.0;
-            let board_y = top;
-            let py = board_y + sq * 8.0 + margin;
-            let panel = Rect::new(margin, py, w - 2.0 * margin, h - py - margin);
+            // Portrait (phones): strips above/below the board, panel underneath.
+            let unit = (w.min(h * 0.6) / 24.0).clamp(13.0, 34.0).round();
+            let strip_h = unit * 2.6;
+            let safe_top = m * 2.5; // room for status bars / notches
+            let below = PORTRAIT_INFO_UNITS * unit + PORTRAIT_BUTTONS_UNITS * unit;
+            let gap = m * 0.6;
+            let avail_w = w - 2.0 * m;
+            let avail_h = h - safe_top - 2.0 * strip_h - below - 4.0 * gap - m;
+            let total = avail_w.min(avail_h);
+            let sq = (total / (8.0 + 2.0 * 0.42)).floor();
+            let border = (sq * 0.42).floor();
+            let size = 8.0 * sq + 2.0 * border;
+            // Center the whole column vertically in the remaining space.
+            let content = 2.0 * strip_h + size + below + 3.0 * gap;
+            let top = (safe_top + (h - safe_top - m - content) * 0.45)
+                .max(safe_top)
+                .floor();
+            let bx = ((w - size) / 2.0).floor();
+            let by = (top + strip_h + gap).floor();
+            let top_strip = Rect::new(bx, top, size, strip_h);
+            let bottom_strip = Rect::new(bx, by + size + gap, size, strip_h);
+            let py = bottom_strip.y + strip_h + gap;
+            let panel = Rect::new(bx, py, size, below);
             Layout {
-                board_x,
-                board_y,
+                portrait: true,
+                board_x: bx + border,
+                board_y: by + border,
                 sq,
+                border,
+                unit,
                 panel,
-                font: (w.min(h) / 26.0).clamp(14.0, 40.0),
+                top_strip,
+                bottom_strip,
             }
         }
     }
+
+    fn board_rect(&self) -> Rect {
+        Rect::new(
+            self.board_x - self.border,
+            self.board_y - self.border,
+            8.0 * self.sq + 2.0 * self.border,
+            8.0 * self.sq + 2.0 * self.border,
+        )
+    }
+
+    fn play_area(&self) -> Rect {
+        Rect::new(self.board_x, self.board_y, 8.0 * self.sq, 8.0 * self.sq)
+    }
+}
+
+fn side_name(s: Side) -> &'static str {
+    match s {
+        Side::White => "Blancs",
+        Side::Black => "Noirs",
+    }
+}
+
+fn level_name(d: Difficulty) -> &'static str {
+    match d {
+        Difficulty::Easy => "Facile",
+        Difficulty::Medium => "Moyen",
+        Difficulty::Hard => "Difficile",
+    }
+}
+
+fn piece_points(kind: PieceKind) -> i32 {
+    match kind {
+        PieceKind::Pawn => 1,
+        PieceKind::Knight | PieceKind::Bishop => 3,
+        PieceKind::Rook => 5,
+        PieceKind::Queen => 9,
+        PieceKind::King => 0,
+    }
+}
+
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
 }
 
 impl App {
@@ -129,13 +250,16 @@ impl App {
             mode: Mode::VsComputer,
             human: Side::White,
             level: Difficulty::Medium,
+            piece_set: PieceSet::Classic,
             flipped: false,
             selected: None,
             targets: Vec::new(),
             dragging: None,
             promotion: None,
             promotion_armed: false,
+            result_dismissed: false,
             ai: None,
+            anim: None,
         }
     }
 
@@ -149,6 +273,8 @@ impl App {
     fn new_game(&mut self) {
         self.game = Game::new();
         self.ai = None; // any running search result is simply dropped
+        self.anim = None;
+        self.result_dismissed = false;
         self.flipped = self.mode == Mode::VsComputer && self.human == Side::Black;
         self.reset_selection();
     }
@@ -159,6 +285,8 @@ impl App {
 
     fn undo(&mut self) {
         self.ai = None;
+        self.anim = None;
+        self.result_dismissed = false;
         self.reset_selection();
         match self.mode {
             Mode::TwoPlayers => {
@@ -189,7 +317,37 @@ impl App {
                 self.new_game();
             }
             Action::ToggleLevel => self.level = self.level.next(),
+            Action::TogglePieces => self.piece_set = self.piece_set.next(),
             Action::Flip => self.flipped = !self.flipped,
+        }
+    }
+
+    /// Plays a legal move, optionally with a sliding animation.
+    fn play(&mut self, m: Move, animate: bool) {
+        let pos = *self.game.position();
+        if self.game.play(m).is_err() {
+            return;
+        }
+        self.anim = None;
+        if animate {
+            if let Some(p) = pos.piece_at(m.from) {
+                let mut slides = vec![(p, m.from, m.to)];
+                let rank = m.from.rank();
+                let rook = Piece::new(p.color, PieceKind::Rook);
+                match m.kind {
+                    MoveKind::CastleKingside => {
+                        slides.push((rook, Square::new(7, rank), Square::new(5, rank)))
+                    }
+                    MoveKind::CastleQueenside => {
+                        slides.push((rook, Square::new(0, rank), Square::new(3, rank)))
+                    }
+                    _ => {}
+                }
+                self.anim = Some(Anim {
+                    slides,
+                    start: get_time(),
+                });
+            }
         }
     }
 
@@ -218,14 +376,14 @@ impl App {
                 });
             }
             Some(job) => {
-                // Leave a short pause so the computer's move is visible.
-                if get_time() - job.started < 0.35 {
+                // Leave a short pause so the player's own move is seen first.
+                if get_time() - job.started < 0.45 {
                     return;
                 }
                 match job.rx.try_recv() {
                     Ok(Some(m)) => {
-                        let _ = self.game.play(m);
                         self.ai = None;
+                        self.play(m, true);
                     }
                     Ok(None) | Err(TryRecvError::Disconnected) => self.ai = None,
                     Err(TryRecvError::Empty) => {}
@@ -234,7 +392,7 @@ impl App {
         }
     }
 
-    // ----- input ---------------------------------------------------------------
+    // ----- geometry ------------------------------------------------------------
 
     fn square_at(&self, l: &Layout, pos: Vec2) -> Option<Square> {
         let fx = ((pos.x - l.board_x) / l.sq).floor();
@@ -259,6 +417,8 @@ impl App {
         vec2(l.board_x + col as f32 * l.sq, l.board_y + row as f32 * l.sq)
     }
 
+    // ----- input ---------------------------------------------------------------
+
     fn select(&mut self, sq: Square) {
         self.selected = Some(sq);
         self.targets = self
@@ -270,7 +430,7 @@ impl App {
     }
 
     /// Tries to move the selected piece to `to`. Returns true if handled.
-    fn try_move_to(&mut self, to: Square) -> bool {
+    fn try_move_to(&mut self, to: Square, animate: bool) -> bool {
         let Some(from) = self.selected else {
             return false;
         };
@@ -283,8 +443,8 @@ impl App {
         match candidates.len() {
             0 => false,
             1 => {
-                let _ = self.game.play(candidates[0]);
                 self.reset_selection();
+                self.play(candidates[0], animate);
                 true
             }
             _ => {
@@ -305,10 +465,14 @@ impl App {
 
         if is_mouse_button_pressed(MouseButton::Left) {
             let Some(sq) = self.square_at(l, mouse) else {
+                // Taps outside the board (buttons...) keep the selection.
+                if !l.board_rect().contains(mouse) {
+                    return;
+                }
                 self.reset_selection();
                 return;
             };
-            if self.try_move_to(sq) {
+            if self.try_move_to(sq, true) {
                 return;
             }
             let own = self
@@ -328,7 +492,7 @@ impl App {
             if let Some(start) = self.dragging.take() {
                 let dropped = self.square_at(l, mouse).filter(|&sq| sq != start);
                 if let Some(sq) = dropped {
-                    if !self.try_move_to(sq) {
+                    if !self.try_move_to(sq, false) {
                         self.reset_selection();
                     }
                 }
@@ -336,74 +500,108 @@ impl App {
         }
     }
 
-    // ----- drawing -------------------------------------------------------------
+    // ----- drawing: board ------------------------------------------------------
 
-    fn draw_board(&self, l: &Layout) {
+    fn draw_board(&self, l: &Layout, gfx: &mut Gfx) {
+        let br = l.board_rect();
+        soft_shadow(br, l.sq * 0.08, l.sq * 0.35, vec2(0.0, l.sq * 0.12), 0.55);
+        let tex = gfx.board(l.sq as u32, l.border as u32).clone();
+        draw_texture(&tex, br.x, br.y, WHITE);
+
+        // Coordinates engraved in the frame.
+        let fsize = (l.border * 0.52).round().max(10.0);
+        let coord = Color::new(0.95, 0.84, 0.62, 0.92);
+        for i in 0..8u8 {
+            let (file, rank) = if self.flipped { (7 - i, i) } else { (i, 7 - i) };
+            let f = ((b'a' + file) as char).to_string();
+            let r = ((b'1' + rank) as char).to_string();
+            let cx = l.board_x + (i as f32 + 0.5) * l.sq;
+            let cy = l.board_y + (i as f32 + 0.5) * l.sq;
+            let fw = text_width(&f, &gfx.fonts.bold, fsize);
+            let below = Rect::new(cx - fw / 2.0, l.board_y + 8.0 * l.sq, fw, l.border);
+            text_in(&f, below, &gfx.fonts.bold, fsize, coord, false);
+            let rw = text_width(&r, &gfx.fonts.bold, fsize);
+            let left = Rect::new(br.x + (l.border - rw) / 2.0, cy - l.sq / 2.0, rw, l.sq);
+            text_in(&r, left, &gfx.fonts.bold, fsize, coord, false);
+        }
+
+        // Square highlights.
+        let tint = |sq: Square, c: Color| {
+            let o = self.square_origin(l, sq);
+            draw_rectangle(o.x, o.y, l.sq, l.sq, c);
+        };
+        if let Some(m) = self.game.last_move() {
+            tint(m.from, Color::new(1.0, 0.82, 0.35, 0.30));
+            tint(m.to, Color::new(1.0, 0.82, 0.35, 0.42));
+        }
+        if let Some(sq) = self.selected {
+            tint(sq, Color::new(0.45, 0.80, 0.55, 0.42));
+        }
+
+        // King in check: a red glow.
         let pos = self.game.position();
-        let label = l.sq * 0.2;
-        for rank in 0..8u8 {
-            for file in 0..8u8 {
-                let sq = Square::new(file, rank);
-                let o = self.square_origin(l, sq);
-                let light = (file + rank) % 2 == 1;
-                draw_rectangle(o.x, o.y, l.sq, l.sq, if light { LIGHT_SQ } else { DARK_SQ });
-
-                if self
-                    .game
-                    .last_move()
-                    .is_some_and(|m| m.from == sq || m.to == sq)
-                {
-                    draw_rectangle(o.x, o.y, l.sq, l.sq, LAST_MOVE);
-                }
-                if self.selected == Some(sq) {
-                    draw_rectangle(o.x, o.y, l.sq, l.sq, SELECTED);
-                }
-
-                // Coordinates on the bottom row / left column.
-                let label_color = if light { DARK_SQ } else { LIGHT_SQ };
-                let bottom = if self.flipped { rank == 7 } else { rank == 0 };
-                let left = if self.flipped { file == 7 } else { file == 0 };
-                if bottom {
-                    let t = ((b'a' + file) as char).to_string();
-                    draw_text(
-                        &t,
-                        o.x + l.sq - label * 0.8,
-                        o.y + l.sq - label * 0.25,
-                        label * 1.3,
-                        label_color,
-                    );
-                }
-                if left {
-                    let t = ((b'1' + rank) as char).to_string();
-                    draw_text(
-                        &t,
-                        o.x + label * 0.2,
-                        o.y + label * 0.95,
-                        label * 1.3,
-                        label_color,
+        if self.game.is_check() {
+            if let Some(k) = pos.king_square(pos.side_to_move()) {
+                let c = self.square_origin(l, k) + vec2(l.sq, l.sq) * 0.5;
+                for i in 0..10 {
+                    let t = i as f32 / 10.0;
+                    draw_circle(
+                        c.x,
+                        c.y,
+                        l.sq * (0.62 - 0.5 * t),
+                        Color::new(0.95, 0.10 + 0.2 * t, 0.05, 0.07 + 0.03 * t),
                     );
                 }
             }
         }
 
-        // King in check.
-        let checked_king = pos
-            .king_square(pos.side_to_move())
-            .filter(|_| self.game.is_check());
-        if let Some(k) = checked_king {
-            let o = self.square_origin(l, k);
-            let c = o + vec2(l.sq, l.sq) * 0.5;
-            draw_circle(c.x, c.y, l.sq * 0.48, CHECK);
+        // Drag target outline.
+        let mouse = Vec2::from(mouse_position());
+        let dragging_now = self.dragging.is_some() && is_mouse_button_down(MouseButton::Left);
+        if dragging_now {
+            if let Some(sq) = self.square_at(l, mouse) {
+                if self.targets.iter().any(|m| m.to == sq) {
+                    let o = self.square_origin(l, sq);
+                    draw_rectangle_lines(
+                        o.x,
+                        o.y,
+                        l.sq,
+                        l.sq,
+                        (l.sq * 0.06).max(2.0),
+                        Color::new(1.0, 0.95, 0.8, 0.7),
+                    );
+                }
+            }
         }
 
-        // Pieces (the dragged one is drawn last, under the finger).
-        let mouse = Vec2::from(mouse_position());
+        // Pieces.
+        let now = get_time();
+        let anim_t = self
+            .anim
+            .as_ref()
+            .map(|a| ((now - a.start) / MOVE_ANIM_SECS).clamp(0.0, 1.0) as f32)
+            .filter(|t| *t < 1.0);
+        let animated: Vec<Square> = match (anim_t, &self.anim) {
+            (Some(_), Some(a)) => a.slides.iter().map(|s| s.2).collect(),
+            _ => Vec::new(),
+        };
         for (sq, piece) in pos.pieces() {
-            if self.dragging == Some(sq) && is_mouse_button_down(MouseButton::Left) {
+            if (dragging_now && self.dragging == Some(sq)) || animated.contains(&sq) {
                 continue;
             }
             let o = self.square_origin(l, sq);
-            pieces::draw_piece(piece.kind, piece.color, o.x, o.y, l.sq);
+            self.draw_piece(gfx, piece, o, l.sq, 1.0);
+        }
+        if let (Some(t), Some(a)) = (anim_t, &self.anim) {
+            let k = ease_out(t);
+            for &(piece, from, to) in &a.slides {
+                let o = self
+                    .square_origin(l, from)
+                    .lerp(self.square_origin(l, to), k);
+                // Draw the moved piece as it is now (e.g. promoted).
+                let shown = pos.piece_at(to).unwrap_or(piece);
+                self.draw_piece(gfx, shown, o, l.sq, 1.0);
+            }
         }
 
         // Legal move hints.
@@ -411,177 +609,575 @@ impl App {
             let o = self.square_origin(l, m.to);
             let c = o + vec2(l.sq, l.sq) * 0.5;
             if pos.is_capture(*m) {
-                draw_circle_lines(c.x, c.y, l.sq * 0.45, l.sq * 0.07, HINT);
+                // Corner wedges around the capturable piece.
+                let s = l.sq * 0.24;
+                let col = Color::new(0.08, 0.05, 0.02, 0.40);
+                let (x0, y0, x1, y1) = (o.x, o.y, o.x + l.sq, o.y + l.sq);
+                draw_triangle(vec2(x0, y0), vec2(x0 + s, y0), vec2(x0, y0 + s), col);
+                draw_triangle(vec2(x1, y0), vec2(x1 - s, y0), vec2(x1, y0 + s), col);
+                draw_triangle(vec2(x0, y1), vec2(x0 + s, y1), vec2(x0, y1 - s), col);
+                draw_triangle(vec2(x1, y1), vec2(x1 - s, y1), vec2(x1, y1 - s), col);
             } else {
-                draw_circle(c.x, c.y, l.sq * 0.15, HINT);
+                draw_circle(c.x, c.y, l.sq * 0.17, Color::new(0.08, 0.05, 0.02, 0.18));
+                draw_circle(c.x, c.y, l.sq * 0.14, Color::new(0.08, 0.05, 0.02, 0.22));
             }
         }
 
-        let dragged = self
-            .dragging
-            .filter(|_| is_mouse_button_down(MouseButton::Left))
-            .and_then(|sq| pos.piece_at(sq));
-        if let Some(p) = dragged {
-            // Draw a bit larger and above the finger so it stays visible on touch screens.
-            let size = l.sq * 1.25;
-            pieces::draw_piece(
-                p.kind,
-                p.color,
-                mouse.x - size / 2.0,
-                mouse.y - size * 0.8,
-                size,
-            );
+        // The dragged piece, a bit larger and above the finger.
+        if dragging_now {
+            if let Some(p) = self.dragging.and_then(|sq| pos.piece_at(sq)) {
+                let size = l.sq * 1.2;
+                let o = mouse - vec2(size / 2.0, size * 0.75);
+                self.draw_piece(gfx, p, o, size, 1.0);
+            }
         }
     }
 
-    fn status_text(&self) -> (String, Color) {
-        let side_name = |s: Side| match s {
-            Side::White => "Blancs",
-            Side::Black => "Noirs",
+    fn draw_piece(&self, gfx: &mut Gfx, p: Piece, o: Vec2, size: f32, alpha: f32) {
+        let tex = gfx
+            .art
+            .texture(self.piece_set, p.color, p.kind, size)
+            .clone();
+        let params = || DrawTextureParams {
+            dest_size: Some(vec2(size, size)),
+            ..Default::default()
         };
+        // Soft shadow: the silhouette tinted black, offset down-right.
+        let off = (size * 0.03).max(1.0);
+        draw_texture_ex(
+            &tex,
+            o.x + off,
+            o.y + off * 1.4,
+            Color::new(0.0, 0.0, 0.0, 0.30 * alpha),
+            params(),
+        );
+        draw_texture_ex(
+            &tex,
+            o.x.round(),
+            o.y.round(),
+            Color::new(1.0, 1.0, 1.0, alpha),
+            params(),
+        );
+    }
+
+    // ----- drawing: panel ------------------------------------------------------
+
+    fn status_text(&self) -> (String, Color) {
         match self.game.status() {
             GameStatus::Checkmate { winner } => (
-                format!("Echec et mat ! Les {} gagnent", side_name(winner)),
-                ACCENT,
+                format!("Échec et mat ! Les {} gagnent.", side_name(winner)),
+                BRASS,
             ),
-            GameStatus::Draw(r) => {
-                let why = match r {
-                    DrawReason::Stalemate => "pat",
-                    DrawReason::FiftyMoveRule => "regle des 50 coups",
-                    DrawReason::ThreefoldRepetition => "triple repetition",
-                    DrawReason::InsufficientMaterial => "materiel insuffisant",
-                };
-                (format!("Partie nulle ({why})"), ACCENT)
-            }
+            GameStatus::Draw(r) => (format!("Partie nulle : {}.", draw_reason(r)), BRASS),
             GameStatus::Ongoing => {
                 let stm = self.game.side_to_move();
                 let mut s = if self.mode == Mode::VsComputer && stm != self.human {
-                    "L'ordinateur reflechit...".to_string()
+                    let dots = ((get_time() * 2.5) as usize % 3) + 1;
+                    format!("L'ordinateur réfléchit{}", ".".repeat(dots))
                 } else if self.mode == Mode::VsComputer {
-                    "A vous de jouer".to_string()
+                    "À vous de jouer".to_string()
                 } else {
                     format!("Aux {} de jouer", side_name(stm))
                 };
                 if self.game.is_check() {
-                    s.push_str(" - Echec !");
+                    s.push_str(" · Échec !");
                 }
-                (s, TEXT)
+                (s, IVORY)
             }
         }
     }
 
-    fn move_list(&self, max_chars: usize) -> String {
-        let mut parts = Vec::new();
-        for (i, san) in self.game.san_history().iter().enumerate() {
-            if i % 2 == 0 {
-                parts.push(format!("{}. {}", i / 2 + 1, san));
+    /// Pieces of `victim_color` that have been captured, and the material
+    /// balance in favour of the other side.
+    fn captured(&self, victim_color: Side) -> (Vec<PieceKind>, i32) {
+        let start = [8, 2, 2, 2, 1];
+        let kinds = [
+            PieceKind::Pawn,
+            PieceKind::Knight,
+            PieceKind::Bishop,
+            PieceKind::Rook,
+            PieceKind::Queen,
+        ];
+        let pos = self.game.position();
+        let count = |c: Side, k: PieceKind| {
+            pos.pieces()
+                .filter(|(_, p)| p.color == c && p.kind == k)
+                .count()
+        };
+        let mut list = Vec::new();
+        for (i, &k) in kinds.iter().enumerate() {
+            let missing = start[i] - count(victim_color, k) as i32;
+            for _ in 0..missing.max(0) {
+                list.push(k);
+            }
+        }
+        list.reverse(); // most valuable first
+        let material = |c: Side| -> i32 {
+            kinds
+                .iter()
+                .map(|&k| count(c, k) as i32 * piece_points(k))
+                .sum()
+        };
+        let diff = material(victim_color.opposite()) - material(victim_color);
+        (list, diff)
+    }
+
+    fn player_label(&self, side: Side) -> (String, String) {
+        match self.mode {
+            Mode::TwoPlayers => (
+                format!("Joueur {}", if side == Side::White { 1 } else { 2 }),
+                side_name(side).to_string(),
+            ),
+            Mode::VsComputer if side == self.human => {
+                ("Vous".to_string(), side_name(side).to_string())
+            }
+            Mode::VsComputer => (
+                "Ordinateur".to_string(),
+                format!(
+                    "{} · niveau {}",
+                    side_name(side),
+                    level_name(self.level).to_lowercase()
+                ),
+            ),
+        }
+    }
+
+    fn draw_strip(&self, r: Rect, side: Side, l: &Layout, gfx: &mut Gfx) {
+        let active = !self.game.status().is_over() && self.game.side_to_move() == side;
+        rounded_rect(r, r.h * 0.22, CARD_BG);
+        if active {
+            rounded_outline(r, r.h * 0.22, 1.5, BRASS_SOFT);
+        }
+        let pad = r.h * 0.16;
+        // Avatar: a king of that color on a round wooden medallion.
+        let av = r.h - 2.0 * pad;
+        let c = vec2(r.x + pad + av / 2.0, r.y + r.h / 2.0);
+        draw_circle(
+            c.x,
+            c.y,
+            av / 2.0,
+            if side == Side::White {
+                Color::new(0.80, 0.66, 0.46, 1.0)
             } else {
-                parts.push(san.clone());
-            }
+                Color::new(0.30, 0.19, 0.11, 1.0)
+            },
+        );
+        draw_circle_lines(
+            c.x,
+            c.y,
+            av / 2.0,
+            1.5,
+            if active { BRASS } else { BRASS_SOFT },
+        );
+        let king = Piece::new(side, PieceKind::King);
+        let ks = av * 0.78;
+        self.draw_piece(gfx, king, c - vec2(ks / 2.0, ks / 2.0), ks, 1.0);
+
+        let (name, sub) = self.player_label(side);
+        let tx = r.x + pad * 2.0 + av;
+        let name_size = (l.unit * 1.05).round();
+        text(
+            &name,
+            tx,
+            r.y + r.h * 0.45,
+            &gfx.fonts.bold,
+            name_size,
+            if active { BRASS } else { IVORY },
+        );
+        let sub_size = (l.unit * 0.78).round();
+        text(
+            &sub,
+            tx,
+            r.y + r.h * 0.78,
+            &gfx.fonts.regular,
+            sub_size,
+            MUTED,
+        );
+
+        // Captured pieces on the right, with the material balance.
+        let (caps, diff) = self.captured(side.opposite());
+        let icon = (r.h * 0.56).round();
+        let mut x = r.x + r.w - pad;
+        if diff > 0 {
+            let t = format!("+{diff}");
+            let w = text_width(&t, &gfx.fonts.bold, sub_size);
+            x -= w;
+            text(&t, x, r.y + r.h * 0.62, &gfx.fonts.bold, sub_size, MUTED);
+            x -= pad * 0.6;
         }
-        let full = parts.join(" ");
-        if full.len() > max_chars {
-            // Keep the most recent moves (SAN is ASCII so byte slicing is safe).
-            let cut = full.len() - max_chars;
-            let start = full[cut..].find(' ').map(|i| cut + i + 1).unwrap_or(cut);
-            format!("... {}", &full[start..])
+        let name_w = text_width(&name, &gfx.fonts.bold, name_size).max(text_width(
+            &sub,
+            &gfx.fonts.regular,
+            sub_size,
+        ));
+        let min_x = tx + name_w + pad;
+        // Same pieces overlap; a small gap separates different kinds. The
+        // spacing shrinks if many pieces were taken.
+        let avail = (x - min_x).max(0.0);
+        let kinds_changes = caps.windows(2).filter(|w| w[0] != w[1]).count() as f32;
+        let n = caps.len() as f32;
+        let natural = icon + (n - 1.0).max(0.0) * icon * 0.42 + kinds_changes * icon * 0.22;
+        let k = if natural > avail && n > 1.0 {
+            ((avail - icon) / (natural - icon)).max(0.3)
         } else {
-            full
+            1.0
+        };
+        let (overlap, group_gap) = (icon * 0.42 * k, icon * 0.22 * k);
+        let mut offsets = Vec::with_capacity(caps.len());
+        let mut cursor = 0.0;
+        for (i, kind) in caps.iter().enumerate() {
+            if i > 0 {
+                cursor += overlap + if caps[i - 1] != *kind { group_gap } else { 0.0 };
+            }
+            offsets.push(cursor);
         }
-    }
-
-    /// Draws the panel and returns the action of a clicked button, if any.
-    fn draw_panel(&self, l: &Layout) -> Option<Action> {
-        let p = l.panel;
-        draw_rectangle(p.x, p.y, p.w, p.h, PANEL);
-        let pad = l.font * 0.6;
-        let mut y = p.y + pad + l.font;
-
-        draw_text("MyChess", p.x + pad, y, l.font * 1.3, TEXT);
-        y += l.font * 1.3;
-        let (status, color) = self.status_text();
-        draw_wrapped(&status, p.x + pad, &mut y, p.w - 2.0 * pad, l.font, color);
-
-        let chars_per_line = ((p.w - 2.0 * pad) / (l.font * 0.5)).max(10.0) as usize;
-        let moves = self.move_list(chars_per_line * 2);
-        if !moves.is_empty() {
-            y += l.font * 0.2;
-            draw_wrapped(
-                &moves,
-                p.x + pad,
-                &mut y,
-                p.w - 2.0 * pad,
-                l.font * 0.85,
-                TEXT_DIM,
+        let start = (x - (cursor + icon)).max(min_x);
+        let dark = side.opposite() == Side::Black;
+        for (kind, off) in caps.iter().zip(&offsets) {
+            let ix = (start + off).round();
+            let iy = (r.y + (r.h - icon) / 2.0).round();
+            let p = Piece::new(side.opposite(), *kind);
+            let tex = gfx
+                .art
+                .texture(self.piece_set, p.color, p.kind, icon)
+                .clone();
+            if dark {
+                // A faint light halo keeps dark pieces readable on the dark card.
+                let g = icon * 1.12;
+                let d = (g - icon) / 2.0;
+                draw_texture_ex(
+                    &tex,
+                    ix - d,
+                    iy - d,
+                    Color::new(0.95, 0.85, 0.65, 0.25),
+                    DrawTextureParams {
+                        dest_size: Some(vec2(g, g)),
+                        ..Default::default()
+                    },
+                );
+            }
+            draw_texture_ex(
+                &tex,
+                ix,
+                iy,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(icon, icon)),
+                    ..Default::default()
+                },
             );
         }
+    }
 
-        // Buttons in a grid at the bottom of the panel.
-        let mode = match self.mode {
-            Mode::VsComputer => "Mode : vs IA",
-            Mode::TwoPlayers => "Mode : 2 joueurs",
-        };
-        let color = match self.human {
-            Side::White => "Vous : Blancs",
-            Side::Black => "Vous : Noirs",
-        };
-        let level = match self.level {
-            Difficulty::Easy => "Niveau : Facile",
-            Difficulty::Medium => "Niveau : Moyen",
-            Difficulty::Hard => "Niveau : Difficile",
-        };
-        let mut buttons: Vec<(&str, Action)> = vec![
-            ("Nouvelle partie", Action::NewGame),
-            ("Annuler coup", Action::Undo),
-            (mode, Action::ToggleMode),
+    fn move_rows(&self) -> Vec<(usize, String, String)> {
+        self.game
+            .san_history()
+            .chunks(2)
+            .enumerate()
+            .map(|(i, c)| {
+                let black = c.get(1).map(|m| french_san(m)).unwrap_or_default();
+                (i + 1, french_san(&c[0]), black)
+            })
+            .collect()
+    }
+
+    fn buttons(&self) -> Vec<(String, Action, bool)> {
+        let mut b = vec![
+            ("Nouvelle partie".to_string(), Action::NewGame, true),
+            ("Annuler".to_string(), Action::Undo, false),
+            (
+                match self.mode {
+                    Mode::VsComputer => "Contre l'ordinateur".to_string(),
+                    Mode::TwoPlayers => "Deux joueurs".to_string(),
+                },
+                Action::ToggleMode,
+                false,
+            ),
         ];
         if self.mode == Mode::VsComputer {
-            buttons.push((color, Action::ToggleColor));
-            buttons.push((level, Action::ToggleLevel));
+            b.push((
+                format!("Jouer les {}", side_name(self.human)),
+                Action::ToggleColor,
+                false,
+            ));
+            b.push((
+                format!("Niveau : {}", level_name(self.level)),
+                Action::ToggleLevel,
+                false,
+            ));
         }
-        buttons.push(("Tourner", Action::Flip));
+        b.push((
+            format!("Pièces : {}", self.piece_set.label()),
+            Action::TogglePieces,
+            false,
+        ));
+        b.push(("Tourner le plateau".to_string(), Action::Flip, false));
+        b
+    }
 
-        let cols = 2;
-        let rows = buttons.len().div_ceil(cols);
-        let gap = pad * 0.6;
-        let bh = (l.font * 2.0)
-            .min((p.y + p.h - y - pad) / rows as f32 - gap)
-            .max(l.font * 1.3);
-        let bw = (p.w - 2.0 * pad - gap * (cols as f32 - 1.0)) / cols as f32;
-        let grid_top = p.y + p.h - pad - rows as f32 * (bh + gap) + gap;
+    fn draw_buttons(&self, area: Rect, cols: usize, l: &Layout, gfx: &Gfx) -> Option<Action> {
+        let list = self.buttons();
+        // The primary button spans a full row.
+        let rows = 1 + (list.len() - 1).div_ceil(cols);
+        let gap = l.unit * 0.5;
+        let bh = ((area.h - gap * (rows as f32 - 1.0)) / rows as f32).min(l.unit * 2.6);
+        let top = area.y + area.h - (bh * rows as f32 + gap * (rows as f32 - 1.0));
+        let bw = (area.w - gap * (cols as f32 - 1.0)) / cols as f32;
+        // One font size for all secondary buttons, so the grid looks even.
+        let size = list
+            .iter()
+            .skip(1)
+            .map(|(label, _, _)| fit_size(label, &gfx.fonts.regular, l.unit * 0.95, bw * 0.88))
+            .fold(l.unit * 0.95, f32::min);
         let mut clicked = None;
-        for (i, (label, action)) in buttons.iter().enumerate() {
-            let r = Rect::new(
-                p.x + pad + (i % cols) as f32 * (bw + gap),
-                grid_top + (i / cols) as f32 * (bh + gap),
-                bw,
-                bh,
-            );
-            if button(r, label, l.font * 0.8) {
+        for (i, (label, action, primary)) in list.iter().enumerate() {
+            let r = if i == 0 {
+                Rect::new(area.x, top, area.w, bh)
+            } else {
+                let j = i - 1;
+                Rect::new(
+                    area.x + (j % cols) as f32 * (bw + gap),
+                    top + (1 + j / cols) as f32 * (bh + gap),
+                    bw,
+                    bh,
+                )
+            };
+            let font = if *primary {
+                &gfx.fonts.bold
+            } else {
+                &gfx.fonts.regular
+            };
+            let sz = if *primary { l.unit * 1.0 } else { size };
+            if button(r, label, font, sz, *primary) {
                 clicked = Some(*action);
             }
         }
         clicked
     }
 
+    fn draw_moves(&self, area: Rect, l: &Layout, gfx: &Gfx) {
+        let rows = self.move_rows();
+        let size = (l.unit * 0.92).round();
+        let line = size * 1.55;
+        let fit = ((area.h / line).floor() as usize).max(1);
+        let start = rows.len().saturating_sub(fit);
+        let col_n = area.x;
+        let col_w = area.x + area.w * 0.18;
+        let col_b = area.x + area.w * 0.58;
+        let last = self.game.san_history().len();
+        for (i, (n, w, b)) in rows[start..].iter().enumerate() {
+            let y = area.y + line * (i as f32 + 0.75);
+            if i % 2 == 0 {
+                draw_rectangle(
+                    area.x - l.unit * 0.3,
+                    y - size * 1.05,
+                    area.w + l.unit * 0.6,
+                    line,
+                    Color::new(1.0, 0.95, 0.85, 0.03),
+                );
+            }
+            text(&format!("{n}."), col_n, y, &gfx.fonts.regular, size, MUTED);
+            let is_last_w = (n - 1) * 2 + 1 == last;
+            let is_last_b = (n - 1) * 2 + 2 == last;
+            text(
+                w,
+                col_w,
+                y,
+                &gfx.fonts.bold,
+                size,
+                if is_last_w { BRASS } else { IVORY },
+            );
+            text(
+                b,
+                col_b,
+                y,
+                &gfx.fonts.bold,
+                size,
+                if is_last_b { BRASS } else { IVORY },
+            );
+        }
+        if rows.is_empty() {
+            text(
+                "Les coups joués s'afficheront ici.",
+                area.x,
+                area.y + line * 0.75,
+                &gfx.fonts.regular,
+                size,
+                MUTED,
+            );
+        }
+    }
+
+    /// Draws everything around the board. Returns the clicked action, if any.
+    fn draw_panels(&self, l: &Layout, gfx: &mut Gfx) -> Option<Action> {
+        let bottom_side = if self.flipped {
+            Side::Black
+        } else {
+            Side::White
+        };
+        let top_side = bottom_side.opposite();
+        let u = l.unit;
+
+        if l.portrait {
+            self.draw_strip(l.top_strip, top_side, l, gfx);
+            self.draw_strip(l.bottom_strip, bottom_side, l, gfx);
+            let p = l.panel;
+            // Status line and the latest moves.
+            let (status, color) = self.status_text();
+            let ssize = fit_size(&status, &gfx.fonts.bold, u * 1.1, p.w);
+            text_in(
+                &status,
+                Rect::new(p.x, p.y, p.w, u * 1.8),
+                &gfx.fonts.bold,
+                ssize,
+                color,
+                true,
+            );
+            let recent: Vec<String> = self
+                .move_rows()
+                .iter()
+                .map(|(n, w, b)| format!("{n}. {w} {b}"))
+                .collect();
+            let mut line = String::new();
+            for m in recent.iter().rev() {
+                let candidate = if line.is_empty() {
+                    m.clone()
+                } else {
+                    format!("{m}   {line}")
+                };
+                if text_width(&candidate, &gfx.fonts.regular, u * 0.85) > p.w {
+                    break;
+                }
+                line = candidate;
+            }
+            text_in(
+                &line,
+                Rect::new(p.x, p.y + u * 1.7, p.w, u * 1.4),
+                &gfx.fonts.regular,
+                u * 0.85,
+                MUTED,
+                true,
+            );
+            let area = Rect::new(
+                p.x,
+                p.y + u * PORTRAIT_INFO_UNITS,
+                p.w,
+                u * PORTRAIT_BUTTONS_UNITS,
+            );
+            self.draw_buttons(area, 3, l, gfx)
+        } else {
+            let p = l.panel;
+            soft_shadow(p, u, u * 1.2, vec2(0.0, u * 0.4), 0.45);
+            rounded_rect(p, u * 0.8, PANEL_BG);
+            rounded_outline(p, u * 0.8, 1.0, Color::new(0.85, 0.70, 0.42, 0.18));
+            let inner = Rect::new(p.x + u, p.y + u, p.w - 2.0 * u, p.h - 2.0 * u);
+
+            // Title.
+            let tsize = (u * 1.9).round();
+            text_in(
+                "MyChess",
+                Rect::new(inner.x, inner.y, inner.w, u * 2.2),
+                &gfx.fonts.title,
+                tsize,
+                BRASS,
+                true,
+            );
+            let rule_y = inner.y + u * 2.7;
+            draw_line(
+                inner.x + inner.w * 0.25,
+                rule_y,
+                inner.x + inner.w * 0.75,
+                rule_y,
+                1.0,
+                BRASS_SOFT,
+            );
+
+            let strip_h = l.top_strip.h;
+            let top_strip = Rect::new(inner.x, rule_y + u * 0.9, inner.w, strip_h);
+            self.draw_strip(top_strip, top_side, l, gfx);
+
+            // Buttons at the bottom, bottom player strip right above them.
+            let n_buttons = self.buttons().len();
+            let rows = 1 + (n_buttons - 1).div_ceil(2);
+            let btn_h = (u * 2.4) * rows as f32 + u * 0.5 * (rows as f32 - 1.0);
+            let btn_area = Rect::new(inner.x, inner.y + inner.h - btn_h, inner.w, btn_h);
+            let bottom_strip = Rect::new(inner.x, btn_area.y - u * 1.2 - strip_h, inner.w, strip_h);
+            self.draw_strip(bottom_strip, bottom_side, l, gfx);
+
+            // Status and move list between the strips.
+            let mid_top = top_strip.y + strip_h + u * 0.8;
+            let (status, color) = self.status_text();
+            let ssize = (u * 1.05).round();
+            let lines = wrap(&status, &gfx.fonts.bold, ssize, inner.w);
+            let mut y = mid_top + ssize;
+            for line in &lines {
+                text(line, inner.x, y, &gfx.fonts.bold, ssize, color);
+                y += ssize * 1.3;
+            }
+            let list_top = y - ssize * 0.3;
+            let list = Rect::new(
+                inner.x,
+                list_top,
+                inner.w,
+                bottom_strip.y - u * 0.8 - list_top,
+            );
+            if list.h > u * 1.5 {
+                draw_line(
+                    inner.x,
+                    list.y,
+                    inner.x + inner.w,
+                    list.y,
+                    1.0,
+                    Color::new(0.85, 0.70, 0.42, 0.15),
+                );
+                self.draw_moves(
+                    Rect::new(list.x, list.y + u * 0.4, list.w, list.h - u * 0.4),
+                    l,
+                    gfx,
+                );
+            }
+            self.draw_buttons(btn_area, 2, l, gfx)
+        }
+    }
+
+    // ----- drawing: overlays ---------------------------------------------------
+
     /// Promotion picker drawn over the board; plays the chosen promotion.
-    fn draw_promotion(&mut self, l: &Layout) {
+    fn draw_promotion(&mut self, l: &Layout, gfx: &mut Gfx) {
         let Some((from, to)) = self.promotion else {
             return;
         };
         let side = self.game.side_to_move();
-        let board = l.sq * 8.0;
+        let area = l.play_area();
         draw_rectangle(
-            l.board_x,
-            l.board_y,
-            board,
-            board,
+            area.x,
+            area.y,
+            area.w,
+            area.h,
             Color::new(0.0, 0.0, 0.0, 0.55),
         );
-        let size = l.sq * 1.5;
-        let total = size * 4.0;
-        let x0 = l.board_x + (board - total) / 2.0;
-        let y0 = l.board_y + (board - size) / 2.0;
+        let size = l.sq * 1.4;
+        let gap = l.sq * 0.12;
+        let total = size * 4.0 + gap * 3.0;
+        let x0 = area.x + (area.w - total) / 2.0;
+        let y0 = area.y + (area.h - size) / 2.0;
+        let card = Rect::new(
+            x0 - gap * 2.0,
+            y0 - gap * 2.0 - l.unit * 2.0,
+            total + gap * 4.0,
+            size + gap * 4.0 + l.unit * 2.0,
+        );
+        soft_shadow(card, l.unit, l.unit * 1.5, vec2(0.0, l.unit * 0.5), 0.6);
+        rounded_rect(card, l.unit * 0.8, Color::new(0.12, 0.09, 0.07, 0.97));
+        rounded_outline(card, l.unit * 0.8, 1.0, BRASS_SOFT);
+        text_in(
+            "Promotion",
+            Rect::new(card.x, card.y + gap, card.w, l.unit * 2.0),
+            &gfx.fonts.title,
+            (l.unit * 1.2).round(),
+            BRASS,
+            true,
+        );
         let mouse = Vec2::from(mouse_position());
         // Ignore input until the tap that opened the picker is fully over
         // (press and release can land in the same frame on fast taps).
@@ -592,88 +1188,150 @@ impl App {
         {
             self.promotion_armed = true;
         }
-        draw_rectangle(x0 - 8.0, y0 - 8.0, total + 16.0, size + 16.0, PANEL);
         for (i, kind) in PieceKind::PROMOTIONS.iter().enumerate() {
-            let r = Rect::new(x0 + i as f32 * size, y0, size, size);
+            let r = Rect::new(x0 + i as f32 * (size + gap), y0, size, size);
             let hover = r.contains(mouse);
-            draw_rectangle(
-                r.x + 2.0,
-                r.y + 2.0,
-                r.w - 4.0,
-                r.h - 4.0,
-                if hover { BUTTON_HOVER } else { BUTTON },
+            rounded_rect(r, size * 0.12, if hover { BUTTON_HOVER } else { BUTTON_BG });
+            if hover {
+                rounded_outline(r, size * 0.12, 1.5, BRASS);
+            }
+            let inset = size * 0.08;
+            self.draw_piece(
+                gfx,
+                Piece::new(side, *kind),
+                vec2(r.x + inset, r.y + inset),
+                size - 2.0 * inset,
+                1.0,
             );
-            pieces::draw_piece(*kind, side, r.x, r.y, size);
             if clicked && hover {
                 if let Some(m) = self.game.position().find_legal_move(from, to, Some(*kind)) {
-                    let _ = self.game.play(m);
+                    self.reset_selection();
+                    self.play(m, true);
                 }
                 self.reset_selection();
                 return;
             }
         }
-        if clicked {
+        if clicked && !card.contains(mouse) {
             // Tap outside the picker cancels the move.
             self.reset_selection();
         }
     }
-}
 
-fn draw_wrapped(text: &str, x: f32, y: &mut f32, max_w: f32, size: f32, color: Color) {
-    let mut line = String::new();
-    for word in text.split(' ') {
-        let candidate = if line.is_empty() {
-            word.to_string()
-        } else {
-            format!("{line} {word}")
-        };
-        if measure_text(&candidate, None, size as u16, 1.0).width > max_w && !line.is_empty() {
-            draw_text(&line, x, *y, size, color);
-            *y += size * 1.1;
-            line = word.to_string();
-        } else {
-            line = candidate;
+    /// End-of-game card over the board. Returns true if it consumed a click.
+    fn draw_result(&mut self, l: &Layout, gfx: &Gfx) -> bool {
+        let status = self.game.status();
+        if !status.is_over() || self.result_dismissed {
+            return false;
         }
-    }
-    if !line.is_empty() {
-        draw_text(&line, x, *y, size, color);
-        *y += size * 1.1;
+        // Let the final move finish sliding first.
+        if self
+            .anim
+            .as_ref()
+            .is_some_and(|a| get_time() - a.start < MOVE_ANIM_SECS + 0.3)
+        {
+            return false;
+        }
+        let area = l.play_area();
+        draw_rectangle(
+            area.x,
+            area.y,
+            area.w,
+            area.h,
+            Color::new(0.0, 0.0, 0.0, 0.35),
+        );
+        let (title, sub) = match status {
+            GameStatus::Checkmate { winner } => {
+                let sub = match self.mode {
+                    Mode::VsComputer if winner == self.human => {
+                        "Bravo, vous avez gagné !".to_string()
+                    }
+                    Mode::VsComputer => "L'ordinateur l'emporte.".to_string(),
+                    Mode::TwoPlayers => format!("Les {} gagnent.", side_name(winner)),
+                };
+                ("Échec et mat".to_string(), sub)
+            }
+            GameStatus::Draw(r) => (
+                "Partie nulle".to_string(),
+                format!("Par {}.", draw_reason(r)),
+            ),
+            GameStatus::Ongoing => unreachable!(),
+        };
+        let w = (area.w * 0.78).min(l.unit * 24.0);
+        let h = l.unit * 8.5;
+        let card = Rect::new(
+            area.x + (area.w - w) / 2.0,
+            area.y + (area.h - h) / 2.0,
+            w,
+            h,
+        );
+        soft_shadow(card, l.unit, l.unit * 1.5, vec2(0.0, l.unit * 0.5), 0.6);
+        rounded_rect(card, l.unit * 0.8, Color::new(0.12, 0.09, 0.07, 0.96));
+        rounded_outline(card, l.unit * 0.8, 1.0, BRASS_SOFT);
+        let tsize = fit_size(&title, &gfx.fonts.title, l.unit * 2.0, w * 0.9);
+        text_in(
+            &title,
+            Rect::new(card.x, card.y + l.unit * 0.8, card.w, l.unit * 2.6),
+            &gfx.fonts.title,
+            tsize,
+            BRASS,
+            true,
+        );
+        text_in(
+            &sub,
+            Rect::new(card.x, card.y + l.unit * 3.4, card.w, l.unit * 1.6),
+            &gfx.fonts.regular,
+            l.unit * 1.0,
+            IVORY,
+            true,
+        );
+        let bw = w * 0.42;
+        let gap = l.unit * 0.6;
+        let by = card.y + h - l.unit * 3.2;
+        let again = Rect::new(card.x + w / 2.0 - bw - gap / 2.0, by, bw, l.unit * 2.3);
+        let view = Rect::new(card.x + w / 2.0 + gap / 2.0, by, bw, l.unit * 2.3);
+        if button(again, "Rejouer", &gfx.fonts.bold, l.unit, true) {
+            self.new_game();
+            return true;
+        }
+        if button(view, "Voir la position", &gfx.fonts.regular, l.unit, false) {
+            self.result_dismissed = true;
+            return true;
+        }
+        is_mouse_button_released(MouseButton::Left) && card.contains(Vec2::from(mouse_position()))
     }
 }
 
-fn button(r: Rect, label: &str, size: f32) -> bool {
-    let mouse = Vec2::from(mouse_position());
-    let hover = r.contains(mouse);
-    draw_rectangle(
-        r.x,
-        r.y,
-        r.w,
-        r.h,
-        if hover { BUTTON_HOVER } else { BUTTON },
-    );
-    let mut s = size;
-    let mut dims = measure_text(label, None, s as u16, 1.0);
-    while dims.width > r.w * 0.92 && s > 8.0 {
-        s -= 1.0;
-        dims = measure_text(label, None, s as u16, 1.0);
+/// Converts SAN piece letters to French notation (Roi, Dame, Tour, Fou, Cavalier).
+fn french_san(san: &str) -> String {
+    san.chars()
+        .map(|c| match c {
+            'K' => 'R',
+            'Q' => 'D',
+            'R' => 'T',
+            'B' => 'F',
+            'N' => 'C',
+            other => other,
+        })
+        .collect()
+}
+
+fn draw_reason(r: DrawReason) -> &'static str {
+    match r {
+        DrawReason::Stalemate => "pat",
+        DrawReason::FiftyMoveRule => "règle des 50 coups",
+        DrawReason::ThreefoldRepetition => "triple répétition",
+        DrawReason::InsufficientMaterial => "matériel insuffisant",
     }
-    draw_text(
-        label,
-        r.x + (r.w - dims.width) / 2.0,
-        r.y + (r.h + dims.offset_y) / 2.0 - dims.height * 0.05,
-        s,
-        TEXT,
-    );
-    hover && is_mouse_button_released(MouseButton::Left)
 }
 
 fn window_conf() -> Conf {
     Conf {
         window_title: "MyChess".to_owned(),
-        window_width: 1000,
-        window_height: 720,
+        window_width: 1100,
+        window_height: 760,
         high_dpi: true,
-        sample_count: 4,
+        sample_count: 8,
         window_resizable: true,
         ..Default::default()
     }
@@ -682,19 +1340,39 @@ fn window_conf() -> Conf {
 #[macroquad::main(window_conf)]
 async fn main() {
     let mut app = App::new();
+    let mut gfx = Gfx {
+        fonts: Fonts::load(),
+        art: PieceArt::load(),
+        board: None,
+        backdrop: None,
+    };
     loop {
         let layout = Layout::compute();
-        clear_background(BG);
+        let (w, h) = (screen_width(), screen_height());
+        let bg = gfx.backdrop(w as u32, h as u32).clone();
+        draw_texture_ex(
+            &bg,
+            0.0,
+            0.0,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(w, h)),
+                ..Default::default()
+            },
+        );
 
-        if app.promotion.is_none() {
+        let overlay_open =
+            app.promotion.is_some() || (app.game.status().is_over() && !app.result_dismissed);
+        if !overlay_open {
             app.handle_board_input(&layout);
         }
         app.update_ai();
 
-        app.draw_board(&layout);
-        let action = app.draw_panel(&layout);
-        app.draw_promotion(&layout);
-        if let Some(a) = action.filter(|_| app.promotion.is_none()) {
+        app.draw_board(&layout, &mut gfx);
+        let action = app.draw_panels(&layout, &mut gfx);
+        app.draw_promotion(&layout, &mut gfx);
+        let consumed = app.draw_result(&layout, &gfx);
+        if let Some(a) = action.filter(|_| app.promotion.is_none() && !consumed) {
             app.apply(a);
         }
 
@@ -707,6 +1385,9 @@ async fn main() {
         }
         if is_key_pressed(KeyCode::F) {
             app.apply(Action::Flip);
+        }
+        if is_key_pressed(KeyCode::P) {
+            app.apply(Action::TogglePieces);
         }
 
         next_frame().await;

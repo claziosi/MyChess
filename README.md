@@ -3,7 +3,7 @@
 Jeu d'échecs multiplateforme écrit **100 % en Rust** avec [macroquad](https://macroquad.rs) :
 Android, iOS, Windows, macOS (et Linux).
 
-<img src="docs/desktop.png" width="560" alt="Ordinateur"> <img src="docs/mobile.png" width="220" alt="Mobile">
+<img src="docs/desktop.png" width="600" alt="Ordinateur"> <img src="docs/mobile.png" width="210" alt="Mobile">
 
 - Toutes les règles : coups légaux, roque, prise en passant, promotion (au choix),
   échec, mat, pat, règle des 50 coups, triple répétition, matériel insuffisant.
@@ -11,9 +11,12 @@ Android, iOS, Windows, macOS (et Linux).
   pour que l'interface ne gèle jamais.
 - Mode 2 joueurs sur le même appareil, choix de la couleur, annulation de coup,
   rotation du plateau, historique des coups en notation algébrique.
-- Jeu au clic ou au glisser-déposer, souris comme tactile. Mise en page adaptée
-  au portrait (téléphone) et au paysage (ordinateur, tablette).
-- Pièces dessinées par le code : aucun fichier image, un seul binaire.
+- Jeu au clic ou au glisser-déposer, souris comme tactile, avec animation des coups.
+  Mise en page adaptée au portrait (téléphone) et au paysage (ordinateur, tablette).
+- Échiquier en marqueterie (érable et noyer, cadre acajou) généré par le code à la
+  taille exacte de l'écran, pièces vectorielles (SVG) rendues nettes à toute taille
+  avec [resvg](https://github.com/linebender/resvg), deux jeux de pièces au choix.
+- Notation des coups en français (R, D, T, F, C), pièces prises et avantage matériel.
 
 ## Architecture
 
@@ -27,7 +30,10 @@ MyChess/
 │   └── tests/           tests (perft de référence, règles spéciales, IA)
 ├── src/               application macroquad
 │   ├── main.rs          mise en page, entrées, rendu, boucle de jeu
-│   └── pieces.rs        dessin vectoriel des pièces
+│   ├── assets.rs        polices et pièces SVG embarquées, rendu resvg
+│   ├── wood.rs          textures bois procédurales (plateau, cadre, fond)
+│   └── ui.rs            panneaux arrondis, ombres, textes, boutons
+├── assets/            polices (Cinzel, Lato) et pièces SVG, avec leurs licences
 └── ios/               Info.plist et script de build iOS
 ```
 
@@ -42,7 +48,8 @@ Prérequis : [Rust](https://rustup.rs) (stable).
 cargo run --release
 ```
 
-Raccourcis clavier : `N` nouvelle partie, `U` ou `Retour arrière` annuler, `F` tourner le plateau.
+Raccourcis clavier : `N` nouvelle partie, `U` ou `Retour arrière` annuler, `F` tourner le plateau,
+`P` changer de jeu de pièces.
 
 Pour démarrer depuis une position précise (pratique pour déboguer) :
 
@@ -142,3 +149,12 @@ Pour l'App Store, il faudra aussi des icônes et passer par Xcode/Transporter.
 format + clippy + tests du moteur (Linux), compilation Windows et macOS, compilation
 iOS (sans signature) et construction de l'APK Android. Les exécutables et l'APK sont
 téléchargeables dans les artefacts de chaque exécution.
+
+## Crédits
+
+- Pièces « Classiques » (fantasy) et « Modernes » (spatial) : Maurizio Monge,
+  [chess-art](https://github.com/maurimo/chess-art), licence MIT
+  (`assets/pieces/LICENSE-MIT-Maurizio-Monge.txt`). Couleurs retouchées en ivoire et ébène.
+- Polices [Cinzel](https://fonts.google.com/specimen/Cinzel) (Natanael Gama) et
+  [Lato](https://fonts.google.com/specimen/Lato) (Łukasz Dziedzic) : SIL Open Font License
+  (`assets/fonts/`).
