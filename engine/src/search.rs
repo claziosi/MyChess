@@ -171,7 +171,7 @@ pub fn see(pos: &Position, m: Move) -> i32 {
         ] {
             let b = attackers & pos.pieces_of(side, kind);
             if b != 0 {
-                found = Some((kind, b & b.wrapping_neg()));
+                found = Some((kind, 1u64 << b.trailing_zeros()));
                 break;
             }
         }
