@@ -9,10 +9,12 @@ mod wood;
 use assets::{Fonts, PieceArt, PieceSet};
 use chess_engine::{
     Color as Side, Difficulty, DrawReason, Game, GameStatus, Move, MoveKind, Piece, PieceKind,
-    Square,
+    Searcher, Square,
 };
 use macroquad::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use ui::*;
 
 const MOVE_ANIM_SECS: f64 = 0.22;
@@ -43,7 +45,25 @@ enum Action {
 struct AiJob {
     rx: Receiver<Option<Move>>,
     started: f64,
+    stop: Arc<AtomicBool>,
 }
+
+impl Drop for AiJob {
+    /// A dropped job (new game, undo...) stops its search right away.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Search statistics shown discreetly under the computer's name.
+#[derive(Clone, Copy)]
+struct ThinkStats {
+    nps: u64,
+    depth: u32,
+}
+
+/// Transposition table size for the in-app engine.
+const ENGINE_HASH_MB: usize = 32;
 
 /// Pieces sliding from one square to another.
 struct Anim {
@@ -71,6 +91,9 @@ struct App {
     result_dismissed: bool,
     ai: Option<AiJob>,
     anim: Option<Anim>,
+    /// The engine is kept between moves so its hash table stays warm.
+    searcher: Arc<Mutex<Searcher>>,
+    stats: Arc<Mutex<Option<ThinkStats>>>,
 }
 
 /// Graphics resources that depend on the screen size.
@@ -220,6 +243,16 @@ fn level_name(d: Difficulty) -> &'static str {
         Difficulty::Easy => "Facile",
         Difficulty::Medium => "Moyen",
         Difficulty::Hard => "Difficile",
+        Difficulty::Master => "Maître",
+    }
+}
+
+/// Positions per second, in the French style: "850 k pos/s", "1,2 M pos/s".
+fn format_nps(nps: u64) -> String {
+    if nps >= 1_000_000 {
+        format!("{:.1} M pos/s", nps as f64 / 1e6).replace('.', ",")
+    } else {
+        format!("{} k pos/s", nps / 1000)
     }
 }
 
@@ -260,6 +293,8 @@ impl App {
             result_dismissed: false,
             ai: None,
             anim: None,
+            searcher: Arc::new(Mutex::new(Searcher::new(ENGINE_HASH_MB))),
+            stats: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -272,8 +307,13 @@ impl App {
 
     fn new_game(&mut self) {
         self.game = Game::new();
-        self.ai = None; // any running search result is simply dropped
+        self.ai = None; // a running search is stopped and its result dropped
         self.anim = None;
+        *self.stats.lock().unwrap() = None;
+        let searcher = self.searcher.clone();
+        // Clearing waits for a stopped search to release the engine, so do it
+        // off the UI thread.
+        std::thread::spawn(move || searcher.lock().unwrap().clear());
         self.result_dismissed = false;
         self.flipped = self.mode == Mode::VsComputer && self.human == Side::Black;
         self.reset_selection();
@@ -365,14 +405,26 @@ impl App {
             None => {
                 // Search on a background thread so the UI never freezes.
                 let pos = *self.game.position();
+                let history = self.game.history_hashes();
                 let level = self.level;
+                let stop = Arc::new(AtomicBool::new(false));
+                let (searcher, stats) = (self.searcher.clone(), self.stats.clone());
+                let job_stop = stop.clone();
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = tx.send(chess_engine::best_move(&pos, level));
+                    let mut searcher = searcher.lock().unwrap();
+                    let m = chess_engine::think(&mut searcher, &pos, &history, level, stop, |i| {
+                        *stats.lock().unwrap() = Some(ThinkStats {
+                            nps: i.nps(),
+                            depth: i.depth,
+                        });
+                    });
+                    let _ = tx.send(m);
                 });
                 self.ai = Some(AiJob {
                     rx,
                     started: get_time(),
+                    stop: job_stop,
                 });
             }
             Some(job) => {
@@ -731,14 +783,15 @@ impl App {
             Mode::VsComputer if side == self.human => {
                 ("Vous".to_string(), side_name(side).to_string())
             }
-            Mode::VsComputer => (
-                "Ordinateur".to_string(),
-                format!(
-                    "{} · niveau {}",
-                    side_name(side),
-                    level_name(self.level).to_lowercase()
-                ),
-            ),
+            Mode::VsComputer => {
+                let level = level_name(self.level).to_lowercase();
+                let sub = match *self.stats.lock().unwrap() {
+                    // Like analysis engines: speed and depth, kept discreet.
+                    Some(st) => format!("{level} · {} · prof. {}", format_nps(st.nps), st.depth),
+                    None => format!("{} · niveau {level}", side_name(side)),
+                };
+                ("Ordinateur".to_string(), sub)
+            }
         }
     }
 
