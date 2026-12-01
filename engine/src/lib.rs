@@ -1,15 +1,20 @@
-//! Pure-Rust chess engine: rules, legal move generation, game state and a
-//! simple AI. It has no dependencies and knows nothing about rendering, so it
-//! can be tested on its own and reused by any front-end.
+//! Pure-Rust chess engine: rules, bitboard move generation, game state, and
+//! a computer opponent (alpha-beta search, tapered evaluation, opening book).
+//! It has no dependencies and knows nothing about rendering, so it can be
+//! tested on its own and reused by any front-end.
 
 pub mod ai;
 pub mod bitboard;
 mod pesto;
+pub mod eval;
+pub mod book;
+pub mod search;
 pub mod game;
 pub mod position;
 pub mod types;
 
-pub use ai::{best_move, evaluate, search, Difficulty};
+pub use ai::{best_move, evaluate, search, think, Difficulty, LevelSettings, SearchResult};
+pub use search::{Info, Limits, Searcher};
 pub use game::{to_san, DrawReason, Game, GameStatus, MoveError};
 pub use position::{CastlingRights, FenError, MoveList, Position, START_FEN};
 pub use types::{Color, Move, MoveKind, Piece, PieceKind, Square};
