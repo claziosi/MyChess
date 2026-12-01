@@ -126,6 +126,13 @@ impl Game {
         true
     }
 
+    /// Hashes of the positions before the current one (oldest first), for
+    /// the engine's repetition detection.
+    pub fn history_hashes(&self) -> Vec<u64> {
+        let n = self.positions.len() - 1;
+        self.positions[..n].iter().map(|p| p.hash()).collect()
+    }
+
     /// Number of times the current position occurred in the game.
     pub fn repetition_count(&self) -> usize {
         let key = self.position().repetition_key();

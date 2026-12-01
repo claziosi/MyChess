@@ -1,271 +1,143 @@
-//! A simple computer opponent: negamax with alpha-beta pruning, quiescence
-//! search, MVV-LVA move ordering and piece-square table evaluation.
+//! The computer opponent: difficulty levels on top of the opening book and
+//! the search.
 
+use crate::book;
 use crate::position::Position;
+use crate::search::{Info, Limits, Searcher};
 use crate::types::*;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
 
-const MATE: i32 = 1_000_000;
-const INF: i32 = 10_000_000;
+pub use crate::eval::evaluate;
+pub use crate::search::SearchResult;
 
-/// Difficulty levels map to search depths (in plies).
+/// Difficulty levels, from beginner to full strength.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Difficulty {
     Easy,
     Medium,
     Hard,
+    Master,
+}
+
+/// How a level plays.
+#[derive(Debug, Clone, Copy)]
+pub struct LevelSettings {
+    /// Maximum search depth (plies), if limited.
+    pub depth: Option<u32>,
+    /// Thinking time per move.
+    pub time: Duration,
+    /// Amplitude of the evaluation noise (centipawns), 0 for best play.
+    pub noise: i32,
+    /// Plays from the opening book while it can.
+    pub book: bool,
 }
 
 impl Difficulty {
-    pub fn depth(self) -> u32 {
+    pub const ALL: [Difficulty; 4] = [
+        Difficulty::Easy,
+        Difficulty::Medium,
+        Difficulty::Hard,
+        Difficulty::Master,
+    ];
+
+    pub fn settings(self) -> LevelSettings {
         match self {
-            Difficulty::Easy => 1,
-            Difficulty::Medium => 3,
-            Difficulty::Hard => 4,
+            Difficulty::Easy => LevelSettings {
+                depth: Some(2),
+                time: Duration::from_millis(300),
+                noise: 120,
+                book: true,
+            },
+            Difficulty::Medium => LevelSettings {
+                depth: Some(4),
+                time: Duration::from_millis(600),
+                noise: 40,
+                book: true,
+            },
+            Difficulty::Hard => LevelSettings {
+                depth: None,
+                time: Duration::from_millis(1000),
+                noise: 0,
+                book: true,
+            },
+            Difficulty::Master => LevelSettings {
+                depth: None,
+                time: Duration::from_millis(3000),
+                noise: 0,
+                book: true,
+            },
         }
+    }
+
+    /// Maximum depth of the level (kept for compatibility).
+    pub fn depth(self) -> u32 {
+        self.settings().depth.unwrap_or(64)
     }
 
     pub fn next(self) -> Difficulty {
         match self {
             Difficulty::Easy => Difficulty::Medium,
             Difficulty::Medium => Difficulty::Hard,
-            Difficulty::Hard => Difficulty::Easy,
+            Difficulty::Hard => Difficulty::Master,
+            Difficulty::Master => Difficulty::Easy,
         }
     }
 }
 
-fn piece_value(kind: PieceKind) -> i32 {
-    match kind {
-        PieceKind::Pawn => 100,
-        PieceKind::Knight => 320,
-        PieceKind::Bishop => 330,
-        PieceKind::Rook => 500,
-        PieceKind::Queen => 900,
-        PieceKind::King => 20_000,
-    }
+fn random_seed() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
 }
 
-// Piece-square tables from white's point of view, index 0 = a8 (row-major
-// from the top, as usually printed). Values from the "simplified evaluation
-// function" by Tomasz Michniewski.
-#[rustfmt::skip]
-const PAWN_PST: [i32; 64] = [
-     0,  0,  0,  0,  0,  0,  0,  0,
-    50, 50, 50, 50, 50, 50, 50, 50,
-    10, 10, 20, 30, 30, 20, 10, 10,
-     5,  5, 10, 25, 25, 10,  5,  5,
-     0,  0,  0, 20, 20,  0,  0,  0,
-     5, -5,-10,  0,  0,-10, -5,  5,
-     5, 10, 10,-20,-20, 10, 10,  5,
-     0,  0,  0,  0,  0,  0,  0,  0,
-];
-#[rustfmt::skip]
-const KNIGHT_PST: [i32; 64] = [
-    -50,-40,-30,-30,-30,-30,-40,-50,
-    -40,-20,  0,  0,  0,  0,-20,-40,
-    -30,  0, 10, 15, 15, 10,  0,-30,
-    -30,  5, 15, 20, 20, 15,  5,-30,
-    -30,  0, 15, 20, 20, 15,  0,-30,
-    -30,  5, 10, 15, 15, 10,  5,-30,
-    -40,-20,  0,  5,  5,  0,-20,-40,
-    -50,-40,-30,-30,-30,-30,-40,-50,
-];
-#[rustfmt::skip]
-const BISHOP_PST: [i32; 64] = [
-    -20,-10,-10,-10,-10,-10,-10,-20,
-    -10,  0,  0,  0,  0,  0,  0,-10,
-    -10,  0,  5, 10, 10,  5,  0,-10,
-    -10,  5,  5, 10, 10,  5,  5,-10,
-    -10,  0, 10, 10, 10, 10,  0,-10,
-    -10, 10, 10, 10, 10, 10, 10,-10,
-    -10,  5,  0,  0,  0,  0,  5,-10,
-    -20,-10,-10,-10,-10,-10,-10,-20,
-];
-#[rustfmt::skip]
-const ROOK_PST: [i32; 64] = [
-     0,  0,  0,  0,  0,  0,  0,  0,
-     5, 10, 10, 10, 10, 10, 10,  5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-     0,  0,  0,  5,  5,  0,  0,  0,
-];
-#[rustfmt::skip]
-const QUEEN_PST: [i32; 64] = [
-    -20,-10,-10, -5, -5,-10,-10,-20,
-    -10,  0,  0,  0,  0,  0,  0,-10,
-    -10,  0,  5,  5,  5,  5,  0,-10,
-     -5,  0,  5,  5,  5,  5,  0, -5,
-      0,  0,  5,  5,  5,  5,  0, -5,
-    -10,  5,  5,  5,  5,  5,  0,-10,
-    -10,  0,  5,  0,  0,  0,  0,-10,
-    -20,-10,-10, -5, -5,-10,-10,-20,
-];
-#[rustfmt::skip]
-const KING_PST: [i32; 64] = [
-    -30,-40,-40,-50,-50,-40,-40,-30,
-    -30,-40,-40,-50,-50,-40,-40,-30,
-    -30,-40,-40,-50,-50,-40,-40,-30,
-    -30,-40,-40,-50,-50,-40,-40,-30,
-    -20,-30,-30,-40,-40,-30,-30,-20,
-    -10,-20,-20,-20,-20,-20,-20,-10,
-     20, 20,  0,  0,  0,  0, 20, 20,
-     20, 30, 10,  0,  0, 10, 30, 20,
-];
-
-fn pst(kind: PieceKind) -> &'static [i32; 64] {
-    match kind {
-        PieceKind::Pawn => &PAWN_PST,
-        PieceKind::Knight => &KNIGHT_PST,
-        PieceKind::Bishop => &BISHOP_PST,
-        PieceKind::Rook => &ROOK_PST,
-        PieceKind::Queen => &QUEEN_PST,
-        PieceKind::King => &KING_PST,
+/// Chooses a move for the side to move.
+///
+/// * `history`: hashes of the earlier positions of the game (oldest first),
+///   so that the engine knows about repetitions.
+/// * `stop`: set it to abort the thinking early (the best move found so far
+///   is returned).
+/// * `on_info`: called after each completed search iteration.
+pub fn think(
+    searcher: &mut Searcher,
+    pos: &Position,
+    history: &[u64],
+    level: Difficulty,
+    stop: Arc<AtomicBool>,
+    on_info: impl FnMut(&Info),
+) -> Option<Move> {
+    let s = level.settings();
+    let seed = random_seed();
+    if s.book {
+        if let Some(m) = book::book_move(pos, seed) {
+            return Some(m);
+        }
     }
+    searcher.set_stop_flag(stop);
+    searcher.set_noise(s.noise, seed);
+    let limits = Limits {
+        depth: s.depth,
+        ..Limits::movetime(s.time)
+    };
+    searcher.search(pos, history, limits, on_info).best_move
 }
 
-/// Static evaluation in centipawns from the side to move's point of view.
-pub fn evaluate(pos: &Position) -> i32 {
-    let mut score = 0;
-    for (sq, p) in pos.pieces() {
-        // Table index: tables are printed with rank 8 first.
-        let idx = match p.color {
-            Color::White => (7 - sq.rank() as usize) * 8 + sq.file() as usize,
-            Color::Black => sq.rank() as usize * 8 + sq.file() as usize,
-        };
-        let v = piece_value(p.kind) + pst(p.kind)[idx];
-        if p.color == Color::White {
-            score += v;
-        } else {
-            score -= v;
-        }
-    }
-    match pos.side_to_move() {
-        Color::White => score,
-        Color::Black => -score,
-    }
-}
-
-/// Move ordering score: captures first (most valuable victim, least valuable
-/// attacker), then promotions.
-fn order_score(pos: &Position, m: &Move) -> i32 {
-    let mut s = 0;
-    if pos.is_capture(*m) {
-        let victim = pos
-            .piece_at(m.to)
-            .map(|p| p.kind)
-            .unwrap_or(PieceKind::Pawn);
-        let attacker = pos
-            .piece_at(m.from)
-            .map(|p| p.kind)
-            .unwrap_or(PieceKind::Pawn);
-        s += 10 * piece_value(victim) - piece_value(attacker) + 100_000;
-    }
-    if let Some(p) = m.promotion {
-        s += piece_value(p) + 50_000;
-    }
-    s
-}
-
-fn ordered(pos: &Position, mut moves: Vec<Move>) -> Vec<Move> {
-    moves.sort_by_key(|m| -order_score(pos, m));
-    moves
-}
-
-pub struct SearchResult {
-    pub best_move: Option<Move>,
-    pub score: i32,
-    pub nodes: u64,
-}
-
-struct Searcher {
-    nodes: u64,
-}
-
-impl Searcher {
-    fn quiescence(&mut self, pos: &Position, mut alpha: i32, beta: i32) -> i32 {
-        self.nodes += 1;
-        let stand_pat = evaluate(pos);
-        if stand_pat >= beta {
-            return beta;
-        }
-        if stand_pat > alpha {
-            alpha = stand_pat;
-        }
-        let us = pos.side_to_move();
-        let captures: Vec<Move> = pos
-            .pseudo_legal_moves()
-            .into_iter()
-            .filter(|m| pos.is_capture(*m) || m.promotion == Some(PieceKind::Queen))
-            .collect();
-        for m in ordered(pos, captures) {
-            let next = pos.make_move(m);
-            if next.is_in_check(us) {
-                continue;
-            }
-            let score = -self.quiescence(&next, -beta, -alpha);
-            if score >= beta {
-                return beta;
-            }
-            if score > alpha {
-                alpha = score;
-            }
-        }
-        alpha
-    }
-
-    fn negamax(&mut self, pos: &Position, depth: u32, ply: i32, mut alpha: i32, beta: i32) -> i32 {
-        let moves = pos.legal_moves();
-        if moves.is_empty() {
-            return if pos.is_in_check(pos.side_to_move()) {
-                -MATE + ply
-            } else {
-                0
-            };
-        }
-        if pos.halfmove_clock() >= 100 || pos.is_insufficient_material() {
-            return 0;
-        }
-        if depth == 0 {
-            return self.quiescence(pos, alpha, beta);
-        }
-        self.nodes += 1;
-        for m in ordered(pos, moves) {
-            let score = -self.negamax(&pos.make_move(m), depth - 1, ply + 1, -beta, -alpha);
-            if score >= beta {
-                return beta;
-            }
-            if score > alpha {
-                alpha = score;
-            }
-        }
-        alpha
-    }
-}
-
-/// Searches `pos` to `depth` plies and returns the best move found.
-pub fn search(pos: &Position, depth: u32) -> SearchResult {
-    let mut searcher = Searcher { nodes: 0 };
-    let moves = ordered(pos, pos.legal_moves());
-    let mut best_move = None;
-    let mut alpha = -INF;
-    let beta = INF;
-    for m in moves {
-        let score = -searcher.negamax(&pos.make_move(m), depth.saturating_sub(1), 1, -beta, -alpha);
-        if best_move.is_none() || score > alpha {
-            alpha = score;
-            best_move = Some(m);
-        }
-    }
-    SearchResult {
-        best_move,
-        score: alpha,
-        nodes: searcher.nodes,
-    }
-}
-
-/// Convenience wrapper: best move at the given difficulty.
+/// Picks a move at the given difficulty (convenience wrapper around [`think`]).
 pub fn best_move(pos: &Position, difficulty: Difficulty) -> Option<Move> {
-    search(pos, difficulty.depth()).best_move
+    let mut searcher = Searcher::new(16);
+    think(
+        &mut searcher,
+        pos,
+        &[],
+        difficulty,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+}
+
+/// Fixed-depth search at full strength, without the book.
+pub fn search(pos: &Position, depth: u32) -> SearchResult {
+    Searcher::new(16).search(pos, &[], Limits::depth(depth), |_| {})
 }
