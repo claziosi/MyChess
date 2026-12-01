@@ -84,14 +84,20 @@ en passant, promotions, clouages et échecs à la découverte d'un seul coup.
 
 ## Android
 
-On utilise [cargo-quad-apk](https://github.com/not-fl3/cargo-quad-apk) via l'image
-Docker officielle de macroquad (le SDK et le NDK Android sont déjà dedans) :
+Le plus simple : la CI GitHub construit l'APK à chaque push (artefact
+`mychess-android` de l'onglet *Actions*). Il cible Android 15 (SDK 35), sinon
+Google Play Protect bloque l'installation.
+
+Pour le construire soi-même, avec le SDK Android (plateforme 35, build-tools 35)
+et le NDK installés, on utilise [cargo-quad-apk](https://github.com/not-fl3/cargo-quad-apk) :
 
 ```bash
-docker run --rm -v "$(pwd)":/root/src -w /root/src notfl3/cargo-apk bash -c '
-  rustup update stable && rustup default stable &&
-  rustup target add armv7-linux-androideabi aarch64-linux-android x86_64-linux-android &&
-  cargo quad-apk build --release'
+rustup target add armv7-linux-androideabi aarch64-linux-android x86_64-linux-android
+cargo install --locked --git https://github.com/not-fl3/cargo-quad-apk
+export ANDROID_HOME=~/Android/Sdk          # chemin du SDK
+export NDK_HOME=$ANDROID_HOME/ndk/<version>  # chemin du NDK
+export PATH=$ANDROID_HOME/build-tools/35.0.0:$PATH
+cargo quad-apk build --release
 ```
 
 L'APK est dans `target/android-artifacts/release/apk/`. Pour l'installer sur un
@@ -101,10 +107,9 @@ téléphone branché en USB (mode développeur activé) :
 adb install -r target/android-artifacts/release/apk/mychess.apk
 ```
 
-Le `rustup update` est nécessaire car le Rust fourni dans l'image est plus ancien
-que la version minimale demandée par macroquad. Le nom du paquet, le libellé et
-l'orientation (portrait) se règlent dans `[package.metadata.android]` du `Cargo.toml`.
-Pour publier sur le Play Store il faudra signer l'APK avec votre propre clé.
+Le nom du paquet, le libellé, les versions d'Android et l'orientation (portrait)
+se règlent dans `[package.metadata.android]` du `Cargo.toml`. Pour publier sur le
+Play Store il faudra signer l'APK avec votre propre clé.
 
 ## iOS
 

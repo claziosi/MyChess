@@ -58,22 +58,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: cargo quad-apk (Docker)
-        # The image's Rust and cargo-quad-apk are older than we need: update
-        # Rust, install the current cargo-quad-apk and the Android 35 SDK, so
-        # the APK targets a recent Android (otherwise Play Protect blocks it).
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-linux-androideabi, aarch64-linux-android, x86_64-linux-android
+      # The runner ships the Android SDK, NDK and a JDK. We add the Android 35
+      # platform so the APK targets a recent Android (Play Protect blocks apps
+      # built for old versions), and use the current cargo-quad-apk.
+      - name: Android SDK 35
         run: |
-          docker run --rm -v "$PWD":/root/src -w /root/src notfl3/cargo-apk bash -c '
-            set -e
-            rustup update stable && rustup default stable
-            rustup target add armv7-linux-androideabi aarch64-linux-android x86_64-linux-android
-            SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/opt/android-sdk-linux}}"
-            echo "SDK: $SDK"; ls "$SDK/platforms" "$SDK/build-tools" || true
-            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" "platforms;android-35" "build-tools;35.0.0" > /dev/null
-            cargo install --locked --force --git https://github.com/not-fl3/cargo-quad-apk
-            cargo quad-apk build --release
-            "$SDK/build-tools/35.0.0/aapt" dump badging target/android-artifacts/release/apk/*.apk | grep -iE "sdkVersion|package:"'
-          sudo chown -R "$(id -u)" target
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+      - run: cargo install --locked --git https://github.com/not-fl3/cargo-quad-apk
+      - run: cargo quad-apk build --release
+      - name: Check target SDK
+        run: aapt dump badging target/android-artifacts/release/apk/*.apk | grep -iE "sdkVersion|package:"
       - uses: actions/upload-artifact@v4
         with:
           name: mychess-android
