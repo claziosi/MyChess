@@ -224,7 +224,8 @@ const NO_MOVE: Move = Move {
 impl Searcher {
     /// Creates a searcher with a transposition table of about `tt_mb` MB.
     pub fn new(tt_mb: usize) -> Searcher {
-        let entries = (tt_mb.max(1) * 1024 * 1024 / std::mem::size_of::<Entry>()).next_power_of_two() / 2;
+        let entries =
+            (tt_mb.max(1) * 1024 * 1024 / std::mem::size_of::<Entry>()).next_power_of_two() / 2;
         let mut lmr = [[0u8; 64]; 64];
         for (d, row) in lmr.iter_mut().enumerate().skip(1) {
             for (m, r) in row.iter_mut().enumerate().skip(1) {
@@ -295,7 +296,15 @@ impl Searcher {
         (e.key == key).then_some(e)
     }
 
-    fn tt_store(&mut self, key: u64, depth: i32, score: i32, flag: u8, mv: Option<Move>, ply: usize) {
+    fn tt_store(
+        &mut self,
+        key: u64,
+        depth: i32,
+        score: i32,
+        flag: u8,
+        mv: Option<Move>,
+        ply: usize,
+    ) {
         let slot = &mut self.tt[key as usize & self.tt_mask];
         if slot.key != key || depth >= slot.depth as i32 - 2 || flag == EXACT {
             let packed = match mv {
@@ -390,7 +399,10 @@ impl Searcher {
             return result;
         }
 
-        let max_depth = limits.depth.unwrap_or(MAX_PLY as u32 - 10).min(MAX_PLY as u32 - 10);
+        let max_depth = limits
+            .depth
+            .unwrap_or(MAX_PLY as u32 - 10)
+            .min(MAX_PLY as u32 - 10);
         let mut prev = 0;
         for depth in 1..=max_depth {
             self.seldepth = 0;
@@ -468,7 +480,14 @@ impl Searcher {
         self.nodes
     }
 
-    fn score_moves(&self, pos: &Position, list: &MoveList, tt_move: u16, ply: usize, scores: &mut [i32]) {
+    fn score_moves(
+        &self,
+        pos: &Position,
+        list: &MoveList,
+        tt_move: u16,
+        ply: usize,
+        scores: &mut [i32],
+    ) {
         let us = pos.side_to_move().index();
         for (i, &m) in list.as_slice().iter().enumerate() {
             scores[i] = if same(m, tt_move) {
@@ -481,7 +500,11 @@ impl Searcher {
                 };
                 let attacker = pos.piece_at(m.from).map_or(0, |p| p.kind.index());
                 let mvv = SEE_VALUE[victim] * 10 - attacker as i32;
-                let promo = if m.promotion == Some(PieceKind::Queen) { 5_000 } else { 0 };
+                let promo = if m.promotion == Some(PieceKind::Queen) {
+                    5_000
+                } else {
+                    0
+                };
                 if see(pos, m) >= 0 {
                     10_000_000 + mvv + promo
                 } else {
@@ -534,7 +557,9 @@ impl Searcher {
         self.seldepth = self.seldepth.max(ply);
 
         if ply > 0 {
-            if pos.halfmove_clock() >= 100 || pos.is_insufficient_material() || self.is_repetition(pos)
+            if pos.halfmove_clock() >= 100
+                || pos.is_insufficient_material()
+                || self.is_repetition(pos)
             {
                 return 0;
             }
@@ -760,7 +785,11 @@ impl Searcher {
         }
         let us = pos.side_to_move();
         let in_check = pos.is_in_check(us);
-        let stand = if in_check { -MATE + ply as i32 } else { self.eval(pos) };
+        let stand = if in_check {
+            -MATE + ply as i32
+        } else {
+            self.eval(pos)
+        };
         if !in_check {
             if stand >= beta {
                 return stand;

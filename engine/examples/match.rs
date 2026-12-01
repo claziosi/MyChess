@@ -248,7 +248,10 @@ fn main() {
     };
     let tc = get("--tc").unwrap_or_else(|| "10+0.1".into());
     let (base, inc) = tc.split_once('+').unwrap_or((&tc, "0"));
-    let mut opponent_opts = vec![("Threads".to_string(), "1".to_string()), ("Hash".into(), "16".into())];
+    let mut opponent_opts = vec![
+        ("Threads".to_string(), "1".to_string()),
+        ("Hash".into(), "16".into()),
+    ];
     if let Some(e) = get("--elo") {
         opponent_opts.push(("UCI_LimitStrength".into(), "true".into()));
         opponent_opts.push(("UCI_Elo".into(), e));
@@ -280,7 +283,8 @@ fn main() {
     let results = Arc::new(Mutex::new((0usize, 0usize, 0usize, String::new())));
     let mut handles = Vec::new();
     for _ in 0..cfg.concurrency {
-        let (cfg, books, next, results) = (cfg.clone(), books.clone(), next.clone(), results.clone());
+        let (cfg, books, next, results) =
+            (cfg.clone(), books.clone(), next.clone(), results.clone());
         handles.push(std::thread::spawn(move || loop {
             let i = next.fetch_add(1, Ordering::SeqCst);
             if i >= cfg.games {

@@ -70,7 +70,10 @@ mod tests {
 
     #[test]
     fn every_book_line_is_legal() {
-        for line in LINES.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+        for line in LINES
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        {
             let mut pos = Position::start();
             for uci in line.split_whitespace() {
                 let m = pos

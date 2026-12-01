@@ -298,7 +298,10 @@ impl Position {
             Some(sq) => s.push_str(&sq.to_string()),
             None => s.push('-'),
         }
-        s.push_str(&format!(" {} {}", self.halfmove_clock, self.fullmove_number));
+        s.push_str(&format!(
+            " {} {}",
+            self.halfmove_clock, self.fullmove_number
+        ));
         s
     }
 
@@ -473,7 +476,8 @@ impl Position {
         PAWN_ATTACKS[by.opposite().index()][s] & c[PieceKind::Pawn.index()] != 0
             || KNIGHT_ATTACKS[s] & c[PieceKind::Knight.index()] != 0
             || KING_ATTACKS[s] & c[PieceKind::King.index()] != 0
-            || bishop_attacks(sq, occ) & (c[PieceKind::Bishop.index()] | c[PieceKind::Queen.index()])
+            || bishop_attacks(sq, occ)
+                & (c[PieceKind::Bishop.index()] | c[PieceKind::Queen.index()])
                 != 0
             || rook_attacks(sq, occ) & (c[PieceKind::Rook.index()] | c[PieceKind::Queen.index()])
                 != 0
@@ -500,7 +504,11 @@ impl Position {
         let u = us.index();
         let them_occ = self.occ[us.opposite().index()];
         let all = self.all_occupancy();
-        let targets = if captures_only { them_occ } else { !self.occ[u] };
+        let targets = if captures_only {
+            them_occ
+        } else {
+            !self.occ[u]
+        };
 
         // Pawns.
         let (dir, start_rank, promo_rank): (i8, u8, u8) = match us {
@@ -670,7 +678,7 @@ impl Position {
 
         match m.kind {
             MoveKind::EnPassant => {
-                let victim = (m.from.rank() * 8 + m.to.file()) as u8;
+                let victim = m.from.rank() * 8 + m.to.file();
                 next.remove(victim);
                 is_capture = true;
             }
@@ -705,7 +713,8 @@ impl Position {
             next.fullmove_number += 1;
         }
         next.side_to_move = us.opposite();
-        next.hash ^= ZOBRIST.black_to_move ^ ZOBRIST.castling[next.castling.mask()] ^ next.ep_hash();
+        next.hash ^=
+            ZOBRIST.black_to_move ^ ZOBRIST.castling[next.castling.mask()] ^ next.ep_hash();
         next
     }
 
