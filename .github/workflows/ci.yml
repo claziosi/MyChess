@@ -72,7 +72,11 @@ jobs:
       - run: cargo install --locked --git https://github.com/not-fl3/cargo-quad-apk
       - run: cargo quad-apk build --release
       - name: Check target SDK
-        run: aapt dump badging target/android-artifacts/release/apk/*.apk | grep -iE "sdkVersion|package:"
+        run: |
+          APK=$(ls target/android-artifacts/release/apk/*.apk)
+          aapt dump badging "$APK" | grep -iE "sdkVersion|package:"
+          aapt dump xmltree "$APK" AndroidManifest.xml | grep -A3 "E: activity" | grep -q "exported" || { echo "activity is not exported"; exit 1; }
+          apksigner verify --verbose "$APK" | head -5
       - uses: actions/upload-artifact@v4
         with:
           name: mychess-android

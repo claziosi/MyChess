@@ -44,3 +44,6 @@ min_sdk_version = 21
 
 [package.metadata.android.activity_attributes]
 "android:screenOrientation" = "userPortrait"
+# Required when targeting Android 12+ (SDK 31+); without it the install fails
+# with "application non installée".
+"android:exported" = "true"
