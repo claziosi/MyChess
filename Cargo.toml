@@ -1,0 +1,49 @@
+[workspace]
+members = [".", "engine"]
+
+[package]
+name = "mychess"
+version = "0.1.0"
+edition = "2021"
+description = "Jeu d'echecs multiplateforme (Android, iOS, Windows, macOS) en Rust avec macroquad"
+license = "MIT"
+
+[dependencies]
+chess-engine = { path = "engine" }
+macroquad = "0.4"
+resvg = { version = "0.45", default-features = false }
+
+[profile.release]
+opt-level = 3
+
+# The engine search is CPU heavy: optimise it even in debug builds so the AI
+# stays responsive while developing.
+[profile.dev.package.chess-engine]
+opt-level = 3
+
+# Texture generation (wood, SVG rasterisation) is slow without optimisations.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# ----- Android (cargo-quad-apk) -----------------------------------------------
+# Build: see README.md (section Android).
+# Cargo.lock is kept at format version 3: cargo-quad-apk embeds an older Cargo
+# that cannot parse lockfile v4.
+[package.metadata.android]
+package_name = "com.claziosi.mychess"
+label = "MyChess"
+build_targets = ["armv7-linux-androideabi", "aarch64-linux-android", "x86_64-linux-android"]
+fullscreen = false
+# Recent Android versions (and Play Protect) block apps targeting old SDKs.
+android_version = 35
+target_sdk_version = 35
+min_sdk_version = 21
+
+[package.metadata.android.activity_attributes]
+"android:screenOrientation" = "userPortrait"
+# Required when targeting Android 12+ (SDK 31+); without it the install fails
+# with "application non installée".
+"android:exported" = "true"

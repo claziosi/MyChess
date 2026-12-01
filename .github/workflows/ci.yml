@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Tests du moteur
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Linux deps (macroquad)
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test -p chess-engine --release
+
+  desktop:
+    name: Build ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mychess-${{ matrix.os }}
+          path: |
+            target/release/mychess
+            target/release/mychess.exe
+
+  ios:
+    name: Build iOS (simulateur, sans signature)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - run: cargo build --release --target aarch64-apple-ios-sim
+      - run: cargo build --release --target aarch64-apple-ios
+
+  android:
+    name: Build APK Android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-linux-androideabi, aarch64-linux-android, x86_64-linux-android
+      # The runner ships the Android SDK, NDK and a JDK. We add the Android 35
+      # platform so the APK targets a recent Android (Play Protect blocks apps
+      # built for old versions), and use the current cargo-quad-apk.
+      - name: Android SDK 35
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+      - run: cargo install --locked --git https://github.com/not-fl3/cargo-quad-apk
+      - run: cargo quad-apk build --release
+      - name: Check target SDK
+        run: |
+          APK=$(ls target/android-artifacts/release/apk/*.apk)
+          aapt dump badging "$APK" | grep -iE "sdkVersion|package:"
+          aapt dump xmltree "$APK" AndroidManifest.xml | grep -A10 "E: activity" | grep -q "exported" || { echo "activity is not exported"; exit 1; }
+          apksigner verify --verbose "$APK" | head -5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mychess-android
+          path: target/android-artifacts/release/apk/*.apk
+
+  android-smoke:
+    name: Test APK sur émulateur Android
+    needs: android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mychess-android
+          path: apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: ./ci/android-smoke.sh
