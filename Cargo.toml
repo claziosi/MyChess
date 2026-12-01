@@ -22,6 +22,8 @@ opt-level = 3
 
 # ----- Android (cargo-quad-apk) -----------------------------------------------
 # Build: see README.md (section Android).
+# Cargo.lock is kept at format version 3: cargo-quad-apk embeds an older Cargo
+# that cannot parse lockfile v4.
 [package.metadata.android]
 package_name = "com.claziosi.mychess"
 label = "MyChess"
