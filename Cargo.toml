@@ -37,6 +37,10 @@ package_name = "com.claziosi.mychess"
 label = "MyChess"
 build_targets = ["armv7-linux-androideabi", "aarch64-linux-android", "x86_64-linux-android"]
 fullscreen = false
+# Recent Android versions (and Play Protect) block apps targeting old SDKs.
+android_version = 35
+target_sdk_version = 35
+min_sdk_version = 21
 
 [package.metadata.android.activity_attributes]
 "android:screenOrientation" = "userPortrait"
