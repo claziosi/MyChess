@@ -5,16 +5,16 @@
 
 pub mod ai;
 pub mod bitboard;
-mod pesto;
-pub mod eval;
 pub mod book;
-pub mod search;
+pub mod eval;
 pub mod game;
+mod pesto;
 pub mod position;
+pub mod search;
 pub mod types;
 
 pub use ai::{best_move, evaluate, search, think, Difficulty, LevelSettings, SearchResult};
-pub use search::{Info, Limits, Searcher};
 pub use game::{to_san, DrawReason, Game, GameStatus, MoveError};
 pub use position::{CastlingRights, FenError, MoveList, Position, START_FEN};
+pub use search::{Info, Limits, Searcher};
 pub use types::{Color, Move, MoveKind, Piece, PieceKind, Square};

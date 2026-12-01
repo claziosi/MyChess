@@ -151,19 +151,25 @@ fn ray_attacks(dir: usize, sq: u8, occ: Bitboard) -> Bitboard {
 
 #[inline]
 pub fn rook_attacks(sq: u8, occ: Bitboard) -> Bitboard {
-    ray_attacks(0, sq, occ) | ray_attacks(2, sq, occ) | ray_attacks(4, sq, occ) | ray_attacks(6, sq, occ)
+    ray_attacks(0, sq, occ)
+        | ray_attacks(2, sq, occ)
+        | ray_attacks(4, sq, occ)
+        | ray_attacks(6, sq, occ)
 }
 
 #[inline]
 pub fn bishop_attacks(sq: u8, occ: Bitboard) -> Bitboard {
-    ray_attacks(1, sq, occ) | ray_attacks(3, sq, occ) | ray_attacks(5, sq, occ) | ray_attacks(7, sq, occ)
+    ray_attacks(1, sq, occ)
+        | ray_attacks(3, sq, occ)
+        | ray_attacks(5, sq, occ)
+        | ray_attacks(7, sq, occ)
 }
 
 /// Squares strictly between two aligned squares (0 if not aligned).
 pub fn between(a: u8, b: u8) -> Bitboard {
-    for d in 0..8 {
-        if RAYS[d][a as usize] & bit(b) != 0 {
-            return RAYS[d][a as usize] & !RAYS[d][b as usize] & !bit(b);
+    for ray in &RAYS {
+        if ray[a as usize] & bit(b) != 0 {
+            return ray[a as usize] & !ray[b as usize] & !bit(b);
         }
     }
     0

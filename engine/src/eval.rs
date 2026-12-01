@@ -362,7 +362,11 @@ pub fn evaluate(pos: &Position) -> i32 {
     let mut score = (s.0 * ph + s.1 * (24 - ph)) / 24;
 
     // Endgame knowledge.
-    let strong = if score > 0 { Color::White } else { Color::Black };
+    let strong = if score > 0 {
+        Color::White
+    } else {
+        Color::Black
+    };
     let weak = strong.opposite();
     let material = |c: Color| {
         pos.pieces_of(c, PieceKind::Knight).count_ones() as i32 * 300
@@ -380,7 +384,11 @@ pub fn evaluate(pos: &Position) -> i32 {
         let sk = pos.pieces_of(strong, PieceKind::King).trailing_zeros() as u8;
         let wk = pos.pieces_of(weak, PieceKind::King).trailing_zeros() as u8;
         let bonus = 10 * center_distance(wk) + 4 * (14 - distance(sk, wk) * 2) + 200;
-        score += if strong == Color::White { bonus } else { -bonus };
+        score += if strong == Color::White {
+            bonus
+        } else {
+            -bonus
+        };
     } else if strong_pawns == 0 && ms > mw {
         score /= 2;
     }

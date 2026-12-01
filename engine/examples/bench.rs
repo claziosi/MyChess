@@ -27,7 +27,10 @@ fn main() {
                 i.score,
                 i.nodes,
                 i.nps() / 1000,
-                i.pv.iter().map(|m| m.to_uci()).collect::<Vec<_>>().join(" ")
+                i.pv.iter()
+                    .map(|m| m.to_uci())
+                    .collect::<Vec<_>>()
+                    .join(" ")
             )
         });
         println!("{fen}\n  => {:?}", r.best_move.map(|m| m.to_uci()));

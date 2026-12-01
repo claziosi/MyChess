@@ -18,6 +18,8 @@ struct State {
     hash_mb: usize,
     own_book: bool,
     move_overhead: u64,
+    /// An app difficulty level to imitate (ignores the clock), or full strength.
+    level: Option<Difficulty>,
 }
 
 impl State {
@@ -48,7 +50,10 @@ fn set_position(st: &mut State, args: &[&str]) {
     let mut i = 0;
     let mut pos = Position::start();
     if args.first() == Some(&"fen") {
-        let end = args.iter().position(|&a| a == "moves").unwrap_or(args.len());
+        let end = args
+            .iter()
+            .position(|&a| a == "moves")
+            .unwrap_or(args.len());
         match Position::from_fen(&args[1..end].join(" ")) {
             Ok(p) => pos = p,
             Err(e) => {
@@ -110,6 +115,14 @@ fn go(st: &mut State, args: &[&str]) {
         limits.hard_time = Some(Duration::from_millis(hard));
     }
 
+    if let Some(level) = st.level {
+        let s = level.settings();
+        limits = Limits {
+            depth: s.depth,
+            ..Limits::movetime(s.time)
+        };
+    }
+
     if st.own_book && args.iter().all(|&a| a != "infinite") {
         if let Some(m) = book::book_move(&st.pos, st.pos.hash() ^ st.history.len() as u64 ^ seed())
         {
@@ -128,6 +141,7 @@ fn go(st: &mut State, args: &[&str]) {
         st.searcher.take().unwrap()
     };
     searcher.set_stop_flag(stop);
+    searcher.set_noise(st.level.map_or(0, |l| l.settings().noise), seed());
     st.running = Some(std::thread::spawn(move || {
         let r = searcher.search(&pos, &history, limits, |i| {
             let pv: Vec<String> = i.pv.iter().map(|m| m.to_uci()).collect();
@@ -169,6 +183,7 @@ fn main() {
         hash_mb: 32,
         own_book: true,
         move_overhead: 20,
+        level: None,
     };
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
@@ -182,12 +197,20 @@ fn main() {
                 println!("option name Hash type spin default 32 min 1 max 1024");
                 println!("option name OwnBook type check default true");
                 println!("option name Move Overhead type spin default 20 min 0 max 1000");
+                println!("option name Level type combo default Full var Full var Easy var Medium var Hard var Master");
                 println!("uciok");
             }
             "isready" => println!("readyok"),
             "setoption" => {
-                let name_end = words.iter().position(|&w| w == "value").unwrap_or(words.len());
-                let name = words.get(2..name_end).unwrap_or(&[]).join(" ").to_lowercase();
+                let name_end = words
+                    .iter()
+                    .position(|&w| w == "value")
+                    .unwrap_or(words.len());
+                let name = words
+                    .get(2..name_end)
+                    .unwrap_or(&[])
+                    .join(" ")
+                    .to_lowercase();
                 let value = words.get(name_end + 1).copied().unwrap_or("");
                 match name.as_str() {
                     "hash" => {
@@ -196,6 +219,11 @@ fn main() {
                         st.searcher = None;
                     }
                     "ownbook" => st.own_book = value == "true",
+                    "level" => {
+                        st.level = Difficulty::ALL
+                            .into_iter()
+                            .find(|d| format!("{d:?}").eq_ignore_ascii_case(value))
+                    }
                     "move overhead" => st.move_overhead = value.parse().unwrap_or(20),
                     _ => {}
                 }
