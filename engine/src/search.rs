@@ -4,6 +4,7 @@
 //! killer and history move ordering, and a quiescence search with SEE.
 
 use crate::eval::evaluate;
+use crate::nnue::Network;
 use crate::position::{MoveList, Position};
 use crate::types::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -276,6 +277,10 @@ struct Worker {
     /// weaken the lower levels, and its seed.
     noise: i32,
     noise_seed: u64,
+    /// NNUE accumulators along the search path.
+    nn: crate::nnue::AccStack,
+    /// The network, when the search uses it instead of the classic evaluation.
+    net: Option<Arc<Network>>,
 }
 
 const NO_MOVE: Move = Move {
@@ -315,6 +320,8 @@ impl Worker {
             limits: Limits::default(),
             noise: 0,
             noise_seed: 0,
+            nn: crate::nnue::AccStack::new(MAX_PLY + 8),
+            net: None,
         }
     }
 
@@ -324,8 +331,11 @@ impl Worker {
     }
 
     #[inline]
-    fn eval(&self, pos: &Position) -> i32 {
-        let e = evaluate(pos);
+    fn eval(&mut self, pos: &Position, ply: usize) -> i32 {
+        let e = match &self.net {
+            Some(net) => self.nn.evaluate(net, pos, ply),
+            None => evaluate(pos),
+        };
         if self.noise == 0 {
             return e;
         }
@@ -620,7 +630,7 @@ impl Worker {
                 return alpha;
             }
             if ply >= MAX_PLY {
-                return self.eval(pos);
+                return self.eval(pos, ply);
             }
         }
 
@@ -639,7 +649,7 @@ impl Worker {
             }
         }
 
-        let static_eval = if in_check { -INF } else { self.eval(pos) };
+        let static_eval = if in_check { -INF } else { self.eval(pos, ply) };
         self.evals[ply] = static_eval;
         let improving = !in_check && ply >= 2 && static_eval > self.evals[ply - 2];
 
@@ -820,7 +830,7 @@ impl Worker {
         }
         self.seldepth = self.seldepth.max(ply);
         if ply >= MAX_PLY {
-            return self.eval(pos);
+            return self.eval(pos, ply);
         }
         let key = pos.hash();
         let tte = self.tt_probe(key);
@@ -838,7 +848,7 @@ impl Worker {
         let stand = if in_check {
             -MATE + ply as i32
         } else {
-            self.eval(pos)
+            self.eval(pos, ply)
         };
         if !in_check {
             if stand >= beta {
@@ -917,6 +927,7 @@ pub struct Searcher {
     stop: Arc<AtomicBool>,
     noise: (i32, u64),
     last_nodes: u64,
+    net: Option<Arc<Network>>,
 }
 
 impl Searcher {
@@ -934,6 +945,7 @@ impl Searcher {
             stop: Arc::new(AtomicBool::new(false)),
             noise: (0, 0),
             last_nodes: 0,
+            net: None,
         };
         s.set_threads(1);
         s
@@ -955,6 +967,7 @@ impl Searcher {
                 self.abort.clone(),
             );
             w.stop = self.stop.clone();
+            w.net = self.net.clone();
             self.workers.push(w);
         }
     }
@@ -977,6 +990,31 @@ impl Searcher {
     /// noise for a given seed, so the search stays consistent.
     pub fn set_noise(&mut self, amplitude: i32, seed: u64) {
         self.noise = (amplitude.max(0), seed);
+    }
+
+    /// Evaluates with this network (`None`: the classic evaluation).
+    pub fn set_network(&mut self, net: Option<Arc<Network>>) {
+        let same = match (&self.net, &net) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        for w in &mut self.workers {
+            w.net = net.clone();
+            // Accumulators of another network are meaningless.
+            w.nn.reset();
+        }
+        self.net = net;
+        // Scores in the hash table came from the other evaluation.
+        self.clear();
+    }
+
+    /// The network in use, if any.
+    pub fn network(&self) -> Option<&Arc<Network>> {
+        self.net.as_ref()
     }
 
     /// The flag that aborts the running search when set.

@@ -21,6 +21,9 @@ struct State {
     move_overhead: u64,
     /// An app difficulty level to imitate (ignores the clock), or full strength.
     level: Option<LevelSettings>,
+    /// The loaded network, and whether to use it.
+    net: Option<Arc<chess_engine::nnue::Network>>,
+    use_nnue: bool,
 }
 
 impl State {
@@ -34,11 +37,14 @@ impl State {
         self.wait();
         let mb = self.hash_mb;
         let threads = self.threads;
-        self.searcher.get_or_insert_with(|| {
+        let net = self.net.clone().filter(|_| self.use_nnue);
+        let s = self.searcher.get_or_insert_with(|| {
             let mut s = Searcher::new(mb);
             s.set_threads(threads);
             s
-        })
+        });
+        s.set_network(net);
+        s
     }
 }
 
@@ -190,6 +196,8 @@ fn main() {
         own_book: true,
         move_overhead: 20,
         level: None,
+        net: None,
+        use_nnue: true,
     };
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
@@ -205,6 +213,8 @@ fn main() {
                 println!("option name OwnBook type check default true");
                 println!("option name Move Overhead type spin default 20 min 0 max 1000");
                 println!("option name Strength type spin default 0 min 0 max 10");
+                println!("option name EvalFile type string default <embedded>");
+                println!("option name UseNNUE type check default true");
                 println!("uciok");
             }
             "isready" => println!("readyok"),
@@ -240,6 +250,17 @@ fn main() {
                         }
                     }
                     "move overhead" => st.move_overhead = value.parse().unwrap_or(20),
+                    "evalfile" => {
+                        let path = words.get(name_end + 1..).unwrap_or(&[]).join(" ");
+                        match std::fs::read(&path)
+                            .ok()
+                            .and_then(|b| chess_engine::nnue::Network::from_bytes(&b))
+                        {
+                            Some(n) => st.net = Some(Arc::new(n)),
+                            None => println!("info string cannot load network {path}"),
+                        }
+                    }
+                    "usennue" => st.use_nnue = value == "true",
                     _ => {}
                 }
             }

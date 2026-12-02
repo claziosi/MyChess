@@ -8,9 +8,11 @@ pub mod bitboard;
 pub mod book;
 pub mod eval;
 pub mod game;
+pub mod nnue;
 mod pesto;
 pub mod position;
 pub mod search;
+pub mod training;
 pub mod types;
 
 pub use ai::{

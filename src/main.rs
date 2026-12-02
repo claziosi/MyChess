@@ -7,10 +7,12 @@ mod clock;
 mod external;
 mod opponents;
 mod series;
+mod training;
 mod ui;
 mod wood;
 
 use assets::{Fonts, PieceArt, PieceSet, Portraits};
+use chess_engine::nnue::Network;
 use chess_engine::{
     Color as Side, DrawReason, Game, GameStatus, Move, MoveKind, Piece, PieceKind, Searcher, Square,
 };
@@ -61,6 +63,8 @@ enum Action {
     ViewPly(usize),
     /// Engine match: the player takes over MyChess's side.
     TakeOver,
+    /// The NNUE training screen (desktop).
+    OpenTraining,
 }
 
 /// Who the human plays against.
@@ -88,6 +92,8 @@ struct Setup {
     custom: TimeControl,
     /// The custom time control is the one chosen.
     custom_on: bool,
+    /// MyChess at full strength evaluates with the trained network.
+    use_nnue: bool,
 }
 
 struct AiJob {
@@ -209,6 +215,15 @@ struct App {
     own_searcher: Arc<Mutex<Searcher>>,
     own_stats: Arc<Mutex<Option<ThinkStats>>>,
     custom_tc: TimeControl,
+    /// NNUE training in the background (desktop).
+    training: training::Training,
+    /// The training screen is open.
+    training_open: bool,
+    training_threads: usize,
+    /// The latest trained network and its generation.
+    nnue: Option<(Arc<Network>, u32)>,
+    /// MyChess at full strength uses `nnue` instead of the classic evaluation.
+    use_nnue: bool,
 }
 
 /// Graphics resources that depend on the screen size.
@@ -465,6 +480,32 @@ impl App {
             own_searcher: Arc::new(Mutex::new(Searcher::new(ENGINE_HASH_MB))),
             own_stats: Arc::new(Mutex::new(None)),
             custom_tc: TimeControl::new(15, 10),
+            training: training::Training::new(),
+            training_open: false,
+            training_threads: default_threads(),
+            nnue: if DESKTOP {
+                training::load_network()
+            } else {
+                None
+            },
+            use_nnue: false,
+        }
+    }
+
+    /// The network MyChess at full strength plays with, if NNUE is chosen.
+    fn engine_net(&self) -> Option<Arc<Network>> {
+        if self.use_nnue {
+            self.nnue.as_ref().map(|(n, _)| n.clone())
+        } else {
+            None
+        }
+    }
+
+    /// "MyChess" or "MyChess NNUE g3".
+    fn engine_label(&self) -> String {
+        match (&self.nnue, self.use_nnue) {
+            (Some((_, g)), true) => format!("MyChess NNUE g{g}"),
+            _ => "MyChess".to_string(),
         }
     }
 
@@ -507,6 +548,7 @@ impl App {
         self.threads = s.threads;
         self.autoplay = s.autoplay;
         self.custom_tc = s.custom;
+        self.use_nnue = s.use_nnue && self.nnue.is_some();
         self.mode = Mode::VsComputer;
         self.series = Series::new(s.length);
         self.new_game();
@@ -530,7 +572,7 @@ impl App {
     /// Who plays the `human` side.
     fn own_name(&self) -> String {
         if self.autoplay {
-            "MyChess".to_string()
+            self.engine_label()
         } else {
             "Joueur".to_string()
         }
@@ -650,6 +692,12 @@ impl App {
                 self.next_game();
             }
         }
+        // A training round finished: its network is the one to play with now.
+        let fresh_net = self.training.new_net.lock().unwrap().take();
+        if let Some((net, generation)) = fresh_net {
+            self.nnue = Some((net, generation));
+            self.toast = Some((format!("Réseau NNUE : génération {generation} prête"), now));
+        }
         if self.toast.as_ref().is_some_and(|(_, t)| now - t > 5.0) {
             self.toast = None;
         }
@@ -752,6 +800,7 @@ impl App {
                 self.autoplay = false;
                 self.ai = None;
             }
+            Action::OpenTraining => self.training_open = true,
             Action::ViewStart => self.set_view(0),
             Action::ViewPrev => {
                 let cur = self.view.unwrap_or(self.game.ply_count());
@@ -783,6 +832,7 @@ impl App {
                     autoplay: self.autoplay,
                     custom: self.custom_tc,
                     custom_on: self.tc.is_some_and(|tc| !TIME_CONTROLS.contains(&tc)),
+                    use_nnue: self.use_nnue,
                 })
             }
             Action::TogglePieces => self.piece_set = self.piece_set.next(),
@@ -872,11 +922,13 @@ impl App {
             };
             let history = self.game.history_hashes();
             let (searcher, stats) = (self.own_searcher.clone(), self.own_stats.clone());
+            let net = self.engine_net();
             std::thread::spawn(move || {
                 let mut searcher = searcher.lock().unwrap();
                 if searcher.threads() != threads {
                     searcher.set_threads(threads);
                 }
+                searcher.set_network(net);
                 let m = chess_engine::think(&mut searcher, &pos, &history, level, stop, |i| {
                     *stats.lock().unwrap() = Some(ThinkStats {
                         nps: i.nps(),
@@ -914,11 +966,14 @@ impl App {
                 };
                 let history = self.game.history_hashes();
                 let (searcher, stats) = (self.searcher.clone(), self.stats.clone());
+                // Only the full-strength character uses the network.
+                let net = if full { self.engine_net() } else { None };
                 std::thread::spawn(move || {
                     let mut searcher = searcher.lock().unwrap();
                     if searcher.threads() != threads {
                         searcher.set_threads(threads);
                     }
+                    searcher.set_network(net);
                     let m = chess_engine::think(&mut searcher, &pos, &history, level, stop, |i| {
                         *stats.lock().unwrap() = Some(ThinkStats {
                             nps: i.nps(),
@@ -1348,7 +1403,7 @@ impl App {
                     ),
                     None => format!("{} · {}", side_name(side), self.series.score_label()),
                 };
-                ("MyChess".to_string(), sub)
+                (self.engine_label(), sub)
             }
             Mode::VsComputer if side == self.human => {
                 let sub = if self.series.length > 1 {
@@ -1422,7 +1477,11 @@ impl App {
         let u = l.unit;
         let mut rows: Vec<(String, Option<ThinkStats>)> = Vec::new();
         if self.autoplay {
-            rows.push(("MyChess".to_string(), *self.own_stats.lock().unwrap()));
+            let name = match (&self.nnue, self.use_nnue) {
+                (Some((_, g)), true) => format!("NNUE g{g}"),
+                _ => "MyChess".to_string(),
+            };
+            rows.push((name, *self.own_stats.lock().unwrap()));
         }
         rows.push((self.rival_name(), self.rival_stats()));
         rounded_rect(r, u * 0.5, CARD_BG);
@@ -1732,6 +1791,14 @@ impl App {
         ];
         if series::save_dir().is_some() {
             b.push(("Sauver en PGN".to_string(), Action::SavePgn, false));
+        }
+        if DESKTOP && training::dir().is_some() {
+            let label = if self.training.is_running() {
+                "Entraînement (en cours)"
+            } else {
+                "Entraînement NNUE…"
+            };
+            b.push((label.to_string(), Action::OpenTraining, false));
         }
         b
     }
@@ -2420,6 +2487,15 @@ impl App {
             }
             *y += u * 1.4;
         };
+        // The same, for a column of the body.
+        let section_in = |y: f32, x: f32, w: f32, label: &str, hint: &str| {
+            text(label, x, y + u * 0.9, &gfx.fonts.bold, u * 0.9, BRASS);
+            if !hint.is_empty() {
+                let lw = text_width(label, &gfx.fonts.bold, u * 0.9);
+                let hs = fit_size(hint, font, u * 0.75, w - lw - u);
+                text(hint, x + lw + u * 0.6, y + u * 0.9, font, hs, MUTED);
+            }
+        };
 
         // Who faces the opponent: the player, or our engine.
         section(
@@ -2556,9 +2632,16 @@ impl App {
         }
         y = f.bottom() + u * 0.9;
 
-        // Colors.
-        section(
-            &mut y,
+        // Colors, and beside them the evaluation of our engine at full
+        // strength (classic or the network trained on this computer).
+        let full_engine = s.autoplay
+            || matches!(s.rival, Rival::Bot(i) if OPPONENTS[i].strength >= chess_engine::MAX_STRENGTH);
+        let eval_choice = DESKTOP && full_engine;
+        let left_w = if eval_choice { body.w * 0.42 } else { body.w };
+        section_in(
+            y,
+            body.x,
+            left_w,
             if s.autoplay {
                 "Pièces de MyChess"
             } else {
@@ -2570,14 +2653,50 @@ impl App {
                 ""
             },
         );
-        let mut f = Flow::new(body.x, y, body.w, chip_h, u * 0.5);
+        let mut f = Flow::new(body.x, y + u * 1.4, left_w, chip_h, u * 0.5);
         for side in [Side::White, Side::Black] {
             let label = side_name(side);
             if chip(f.next(u * 5.5), label, font, fs, s.human == side) {
                 s.human = side;
             }
         }
-        y = f.bottom() + u * 0.9;
+        let mut bottom = f.bottom();
+        if eval_choice {
+            let x = body.x + body.w * 0.45;
+            let w = body.w - body.w * 0.45;
+            match &self.nnue {
+                Some((_, g)) => {
+                    section_in(
+                        y,
+                        x,
+                        w,
+                        "Évaluation de MyChess",
+                        "classique ou réseau entraîné ici",
+                    );
+                    let mut f = Flow::new(x, y + u * 1.4, w, chip_h, u * 0.5);
+                    let nnue = format!("NNUE (génération {g})");
+                    for (label, on) in [("Classique", false), (nnue.as_str(), true)] {
+                        if chip(f.next(chip_w(label)), label, font, fs, s.use_nnue == on) {
+                            s.use_nnue = on;
+                        }
+                    }
+                    bottom = bottom.max(f.bottom());
+                }
+                None => {
+                    section_in(y, x, w, "Évaluation de MyChess", "");
+                    let note = "classique · pas encore de réseau NNUE (voir Entraînement)";
+                    text(
+                        note,
+                        x,
+                        y + u * 2.6,
+                        font,
+                        fit_size(note, font, u * 0.75, w),
+                        MUTED,
+                    );
+                }
+            }
+        }
+        y = bottom + u * 0.9;
 
         // Computing power.
         let max = max_threads();
@@ -2625,6 +2744,258 @@ impl App {
             "Commencer la partie"
         };
         button(go, label, &gfx.fonts.bold, u * 1.0, true)
+    }
+
+    /// The NNUE training screen: progress, counters, threads, start / pause.
+    fn draw_training(&mut self, l: &Layout, gfx: &Gfx) {
+        if !self.training_open {
+            return;
+        }
+        let (w, h) = (screen_width(), screen_height());
+        let u = l.unit;
+        draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
+        let m = (w.min(h) * 0.03).max(8.0);
+        let pw = (w - 2.0 * m).min(u * 44.0);
+        let ph = (h - 2.0 * m).min(u * 37.0);
+        let panel = Rect::new((w - pw) / 2.0, (h - ph) / 2.0, pw, ph);
+        soft_shadow(panel, u, u * 1.5, vec2(0.0, u * 0.5), 0.6);
+        rounded_rect(panel, u * 0.8, Color::new(0.11, 0.085, 0.065, 0.97));
+        rounded_outline(panel, u * 0.8, 1.0, BRASS_SOFT);
+        let title = "Entraînement NNUE";
+        text_in(
+            title,
+            Rect::new(
+                panel.x + u * 1.5,
+                panel.y + u * 0.6,
+                panel.w - u * 5.0,
+                u * 2.6,
+            ),
+            &gfx.fonts.title,
+            fit_size(title, &gfx.fonts.title, u * 1.7, panel.w - u * 6.0),
+            BRASS,
+            false,
+        );
+        let close = Rect::new(
+            panel.x + panel.w - u * 3.0,
+            panel.y + u * 0.8,
+            u * 2.2,
+            u * 2.2,
+        );
+        let mouse = Vec2::from(mouse_position());
+        let released = is_mouse_button_released(MouseButton::Left);
+        if button(close, "×", &gfx.fonts.bold, u * 1.4, false)
+            || is_key_pressed(KeyCode::Escape)
+            || (released && !panel.contains(mouse))
+        {
+            self.training_open = false;
+        }
+
+        let st = self.training.status.lock().unwrap().clone();
+        let running = self.training.is_running();
+        let x = panel.x + u * 1.5;
+        let bw = panel.w - u * 3.0;
+        let font = &gfx.fonts.regular;
+        let mut y = panel.y + u * 4.0;
+
+        // Phase and progress bar.
+        let (phase, progress) = match st.phase {
+            _ if !running => ("En pause".to_string(), None),
+            training::Phase::Idle => ("Pause en cours…".to_string(), None),
+            training::Phase::Playing => (
+                format!(
+                    "Parties contre lui-même · {} / {} positions avant l'apprentissage",
+                    format_count(st.fresh.min(training::ROUND_POSITIONS)),
+                    format_count(training::ROUND_POSITIONS)
+                ),
+                Some(st.progress),
+            ),
+            training::Phase::Training { epoch, epochs } => (
+                format!(
+                    "Apprentissage de la génération {} · époque {epoch} / {epochs}",
+                    st.generation + 1
+                ),
+                Some(st.progress),
+            ),
+        };
+        let fs = u * 0.9;
+        text(
+            &phase,
+            x,
+            y,
+            &gfx.fonts.bold,
+            fit_size(&phase, &gfx.fonts.bold, fs, bw),
+            IVORY,
+        );
+        y += u * 0.8;
+        let bar = Rect::new(x, y, bw, u * 0.7);
+        rounded_rect(bar, u * 0.35, CARD_BG);
+        if let Some(p) = progress {
+            let p = p.clamp(0.0, 1.0);
+            if p > 0.0 {
+                rounded_rect(
+                    Rect::new(bar.x, bar.y, (bar.w * p).max(bar.h), bar.h),
+                    u * 0.35,
+                    BRASS,
+                );
+            }
+        }
+        y += u * 1.9;
+
+        // Counters.
+        let speed = if running && st.positions_per_sec > 0.0 {
+            format!("{:.0} positions/s", st.positions_per_sec)
+        } else {
+            "–".to_string()
+        };
+        let rows = [
+            ("Positions cette session", format_count(st.session)),
+            (
+                "Positions au total (depuis le début)",
+                format_count(st.all_time),
+            ),
+            (
+                "Positions gardées pour l'apprentissage",
+                format_count(st.positions),
+            ),
+            ("Vitesse de génération", speed),
+            (
+                "Génération du réseau",
+                if st.generation == 0 {
+                    "aucune (1re après 2 M positions)".to_string()
+                } else {
+                    st.generation.to_string()
+                },
+            ),
+            (
+                "Perte de validation (dernière génération)",
+                st.val_loss.map_or("–".to_string(), |v| format!("{v:.5}")),
+            ),
+        ];
+        let row_h = u * 1.45;
+        let card = Rect::new(x, y - u * 0.3, bw, row_h * rows.len() as f32 + u * 0.4);
+        rounded_rect(card, u * 0.5, CARD_BG);
+        for (label, value) in rows {
+            let ty = y + row_h * 0.75;
+            text(
+                label,
+                x + u * 0.6,
+                ty,
+                font,
+                fit_size(label, font, fs, bw * 0.62),
+                MUTED,
+            );
+            let vw = text_width(&value, &gfx.fonts.bold, fs);
+            text(
+                &value,
+                x + bw - u * 0.6 - vw,
+                ty,
+                &gfx.fonts.bold,
+                fs,
+                IVORY,
+            );
+            y += row_h;
+        }
+        y += u * 1.2;
+
+        // Threads.
+        let label = "Threads";
+        text(label, x, y + u * 0.9, &gfx.fonts.bold, fs, BRASS);
+        let hint = if running && st.threads != self.training_threads {
+            format!(
+                "{} en cours · le nouveau choix vaut à la reprise",
+                st.threads
+            )
+        } else {
+            format!("{} processeurs logiques disponibles", max_threads())
+        };
+        let lw = text_width(label, &gfx.fonts.bold, fs);
+        text(
+            &hint,
+            x + lw + u * 0.6,
+            y + u * 0.9,
+            font,
+            fit_size(&hint, font, u * 0.75, bw - lw - u),
+            MUTED,
+        );
+        y += u * 1.4;
+        let chip_h = u * 2.0;
+        let mut f = Flow::new(x, y, bw, chip_h, u * 0.5);
+        let max = max_threads();
+        let mut choices: Vec<usize> = (1..=max.min(8)).collect();
+        for n in [12, 16, 24, 32, 48, 64, 96, 128] {
+            if n <= max {
+                choices.push(n);
+            }
+        }
+        if !choices.contains(&max) {
+            choices.push(max);
+        }
+        for n in choices {
+            let label = n.to_string();
+            if chip(
+                f.next(u * 2.6),
+                &label,
+                font,
+                u * 0.85,
+                self.training_threads == n,
+            ) {
+                self.training_threads = n;
+            }
+        }
+        y = f.bottom() + u * 1.0;
+
+        // Where the files are, and a word on what to expect.
+        let folder = training::dir().map_or(String::new(), |d| d.display().to_string());
+        let notes = [
+            format!("Dossier : {folder}"),
+            "Tout est sauvegardé : vous pouvez fermer l'application et reprendre le lendemain."
+                .to_string(),
+            "Les premières générations jouent moins bien que l'évaluation classique ;".to_string(),
+            "le réseau la dépasse en général après plusieurs dizaines de millions de positions."
+                .to_string(),
+        ];
+        let ns = u * 0.72;
+        for n in &notes {
+            let n = ellipsize(n, font, ns, bw);
+            text(&n, x, y + u * 0.7, font, ns, MUTED);
+            y += u * 1.05;
+        }
+
+        // Start / pause.
+        let bh = u * 2.4;
+        let by = panel.y + panel.h - bh - u * 1.2;
+        let bwid = (bw * 0.45).min(u * 15.0);
+        let go = Rect::new(panel.x + panel.w - u * 1.5 - bwid, by, bwid, bh);
+        let stopping = running && self.training.stopping();
+        let label = if !running {
+            if st.all_time > 0 {
+                "Reprendre l'entraînement"
+            } else {
+                "Démarrer l'entraînement"
+            }
+        } else if stopping {
+            "Pause en cours…"
+        } else {
+            "Mettre en pause"
+        };
+        if button(go, label, &gfx.fonts.bold, u * 0.95, !running) && !stopping {
+            if running {
+                self.training.pause();
+            } else {
+                self.training.start(self.training_threads);
+            }
+        }
+        if let Some(e) = &st.error {
+            let e = ellipsize(&format!("Erreur : {e}"), font, ns, go.x - x - u);
+            text(
+                &e,
+                x,
+                by + bh * 0.65,
+                font,
+                ns,
+                Color::new(0.95, 0.5, 0.4, 1.0),
+            );
+        }
     }
 
     /// End-of-game card over the board. Returns true if it consumed a click.
@@ -2875,6 +3246,7 @@ async fn main() {
 
         app.tick();
         let overlay_open = app.setup.is_some()
+            || app.training_open
             || app.promotion.is_some()
             || (app.is_over() && !app.result_dismissed && app.view.is_none());
         if !overlay_open {
@@ -2885,9 +3257,10 @@ async fn main() {
         app.draw_board(&layout, &mut gfx);
         let action = app.draw_panels(&layout, &mut gfx);
         app.draw_promotion(&layout, &mut gfx);
-        let setup_was_open = app.setup.is_some();
+        let setup_was_open = app.setup.is_some() || app.training_open;
         let consumed = !setup_was_open && app.draw_result(&layout, &gfx);
         app.draw_setup(&layout, &mut gfx);
+        app.draw_training(&layout, &gfx);
         app.draw_toast(&layout, &gfx);
         if let Some(a) = action.filter(|_| app.promotion.is_none() && !consumed && !setup_was_open)
         {

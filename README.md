@@ -118,6 +118,47 @@ jusqu'à la pleine puissance (tous les threads choisis).
 Les parties sont enregistrées en PGN dans `Documents/MyChess` : un fichier par
 partie et un fichier avec toute la série.
 
+## Entraînement NNUE (sur ordinateur)
+
+MyChess peut apprendre sa propre évaluation, un petit réseau de neurones
+(NNUE : 768 entrées → 256 neurones → 1 sortie), en jouant contre lui-même sur
+votre ordinateur. Aucune donnée ni réseau de Stockfish n'est utilisé.
+
+![Entraînement](docs/training.png)
+
+- Bouton **Entraînement NNUE…** : choisissez le nombre de threads, puis
+  **Démarrer**. L'entraînement continue quand l'écran est fermé et s'arrête
+  avec **Mettre en pause** ou en quittant l'application.
+- Le cycle : des parties contre lui-même (6000 nœuds par coup) jusqu'à
+  2 millions de nouvelles positions, puis un apprentissage (12 époques pour la
+  première génération, 4 ensuite) sur les 20 millions de positions les plus
+  récentes. Chaque apprentissage produit une nouvelle génération du réseau.
+  À partir de la génération 5, les parties sont jouées avec le réseau.
+- L'écran affiche les positions générées pendant la session, le total depuis
+  le début, la vitesse, la génération et la perte de validation.
+- Tout est gardé dans `Documents/MyChess/nnue` : `data.bin` (positions,
+  32 octets chacune), `checkpoint.bin` (poids et état de l'optimiseur),
+  `mychess.nnue` (dernier réseau), `generations/gen-NNNN.nnue`, `total.txt`
+  et `journal.txt`. On peut quitter et reprendre le lendemain sans rien perdre ;
+  un apprentissage interrompu recommence à la reprise.
+- Dans **Nouvelle série…**, quand MyChess joue à pleine puissance (match
+  moteur contre moteur, ou le personnage le plus fort), **Évaluation de
+  MyChess** propose *Classique* ou *NNUE (génération N)*. Un nouveau réseau
+  terminé pendant que l'on joue est pris dès la partie suivante.
+
+Les premières générations jouent moins bien que l'évaluation classique (un
+réseau entraîné sur 333 000 positions perd toutes ses parties contre elle) : il
+faut en général plusieurs dizaines de millions de positions pour la dépasser.
+
+Les mêmes étapes existent en ligne de commande :
+
+```sh
+cargo run -p chess-engine --release --example datagen -- --out data.bin --positions 2000000 --threads 8
+cargo run -p chess-engine --release --example train -- --data data.bin --out mychess.nnue --checkpoint ckpt.bin
+```
+
+Le moteur UCI accepte un réseau avec les options `EvalFile` et `UseNNUE`.
+
 ## Force du moteur
 
 Mesurée avec `engine/examples/match.rs` contre Stockfish 16 bridé
