@@ -123,6 +123,8 @@ FIDE. Les personnages sont calibrés de la même façon (matchs de 32 parties).
 Multi-thread (Lazy SMP), mesuré avec `THREADS=4 cargo run -p chess-engine
 --release --example bench` sur 4 cœurs : 3,6 à 3,9 fois plus de positions par
 seconde et 1 à 3 coups de profondeur en plus à temps égal.
+En match (30 parties à 10 s + 0,1 s), 4 threads contre 1 : +15 =13 −2,
+soit environ **+160 Elo** (marge à 95 % : +75 à +270).
 
 ## Tests
 
