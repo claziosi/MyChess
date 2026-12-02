@@ -394,8 +394,10 @@ impl Trainer {
         let generation = u32::from_le_bytes(b[8..12].try_into().unwrap());
         let step = i32::from_le_bytes(b[12..16].try_into().unwrap());
         let floats: Vec<f32> = b[16..]
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
             .collect();
         Ok(Trainer {
             params: floats[..N_PARAMS].to_vec(),
@@ -417,7 +419,11 @@ pub fn read_records(path: &std::path::Path, max: usize) -> std::io::Result<Vec<R
     f.seek(SeekFrom::Start((len - n) * 32))?;
     let mut b = vec![0u8; (n * 32) as usize];
     f.read_exact(&mut b)?;
-    Ok(b.chunks_exact(32).map(Record::from_bytes).collect())
+    Ok(b.as_chunks::<32>()
+        .0
+        .iter()
+        .map(|c| Record::from_bytes(c))
+        .collect())
 }
 
 #[cfg(test)]
