@@ -121,7 +121,7 @@ impl Network {
         if b.len() < NET_BYTES {
             return None;
         }
-        let mut it = b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]));
+        let mut it = b.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c));
         let mut ft_w = vec![[0i16; HIDDEN]; INPUTS];
         for row in ft_w.iter_mut() {
             for w in row.iter_mut() {
