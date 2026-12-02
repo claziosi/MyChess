@@ -11,6 +11,18 @@ use std::sync::{Arc, Mutex};
 pub struct ExtStats {
     pub nps: u64,
     pub depth: u32,
+    pub nodes: u64,
+    /// Evaluation for the side to move.
+    pub score: Option<Score>,
+}
+
+/// An engine evaluation, from the side to move's point of view.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Score {
+    /// Centipawns.
+    Cp(i32),
+    /// Mate in so many moves (negative: being mated).
+    Mate(i32),
 }
 
 /// How strong Stockfish should play: limited to an Elo, or full strength.
@@ -225,9 +237,21 @@ mod imp {
                                 .and_then(|v| v.parse::<u64>().ok())
                         };
                         if let (Some(nps), Some(depth)) = (get("nps"), get("depth")) {
-                            *stats.lock().unwrap() = Some(ExtStats {
+                            let score = words.iter().position(|&w| w == "score").and_then(|i| {
+                                let v = words.get(i + 2)?.parse::<i32>().ok()?;
+                                match *words.get(i + 1)? {
+                                    "cp" => Some(Score::Cp(v)),
+                                    "mate" => Some(Score::Mate(v)),
+                                    _ => None,
+                                }
+                            });
+                            let mut st = stats.lock().unwrap();
+                            let old = st.and_then(|s| s.score);
+                            *st = Some(ExtStats {
                                 nps,
                                 depth: depth as u32,
+                                nodes: get("nodes").unwrap_or(0),
+                                score: score.or(old),
                             });
                         }
                     }

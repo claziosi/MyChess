@@ -12,7 +12,11 @@ Android, iOS, Windows, macOS (et Linux).
 - **Mode tournoi** : séries de 1 à 10 parties contre un personnage ou contre
   Stockfish (de 2400 Elo à pleine puissance), couleurs alternées, score
   (gains, nulles, défaites) mis à jour après chaque partie.
-- Pendules : cadences standard et Fischer (incrément), de 1 min à 30 min.
+- **Match moteur contre moteur** : MyChess joue seul contre Stockfish (bridé de
+  2400 à 3190 Elo ou à pleine puissance) ou contre un personnage, la série
+  s'enchaîne automatiquement et chaque partie est enregistrée en PGN.
+- Pendules : cadences standard et Fischer (incrément), de 1 min à 30 min, ou
+  cadence personnalisée (temps initial + incrément par coup).
 - Moteur multi-thread (Lazy SMP), nombre de threads réglable, vitesse de calcul
   (positions/s), threads et profondeur affichés discrètement.
 - Revue de la partie coup par coup, sauvegarde PGN de la partie et de toute la série.
@@ -100,6 +104,13 @@ puis au choix :
 - ou indiquez son chemin dans la variable d'environnement `MYCHESS_STOCKFISH` ;
 - sous Linux et macOS, `apt install stockfish` ou `brew install stockfish` suffit
   (il est cherché dans le `PATH`).
+
+Dans « Face à lui », choisissez **MyChess (notre moteur)** pour un match moteur
+contre moteur : MyChess joue à pleine puissance avec les threads choisis, les
+deux moteurs partagent le même livre d'ouvertures, l'évaluation, la profondeur,
+la vitesse et le nombre de positions de chacun s'affichent en direct, et la
+partie suivante démarre seule. « Prendre la main » rend la partie en cours au
+joueur.
 
 Les forces proposées vont de 2400 à 3190 Elo (`UCI_LimitStrength`, un thread)
 jusqu'à la pleine puissance (tous les threads choisis).

@@ -15,7 +15,7 @@ use chess_engine::{
     Color as Side, DrawReason, Game, GameStatus, Move, MoveKind, Piece, PieceKind, Searcher, Square,
 };
 use clock::{format_time, Clock, TimeControl, TIME_CONTROLS};
-use external::{ExtStats, SfStrength, SharedEngine, UciEngine};
+use external::{ExtStats, Score, SfStrength, SharedEngine, UciEngine};
 use macroquad::prelude::*;
 use opponents::OPPONENTS;
 use series::{Outcome, Record, Series, SERIES_LENGTHS};
@@ -26,6 +26,11 @@ use std::sync::{Arc, Mutex};
 use ui::*;
 
 const MOVE_ANIM_SECS: f64 = 0.22;
+/// Custom time control steps: base minutes and increment seconds.
+const CUSTOM_BASES: [u32; 16] = [1, 2, 3, 4, 5, 7, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120];
+const CUSTOM_INCS: [u32; 12] = [0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 45, 60];
+/// Engine matches: pause between two games of a series.
+const AUTO_NEXT_SECS: f64 = 4.0;
 /// Portrait layout: height (in text units) of the status + moves block and
 /// of the button grid under the board.
 const PORTRAIT_INFO_UNITS: f32 = 3.6;
@@ -54,6 +59,8 @@ enum Action {
     ViewNext,
     ViewEnd,
     ViewPly(usize),
+    /// Engine match: the player takes over MyChess's side.
+    TakeOver,
 }
 
 /// Who the human plays against.
@@ -75,6 +82,12 @@ struct Setup {
     length: usize,
     human: Side,
     threads: usize,
+    /// Our engine plays instead of the human (engine against engine).
+    autoplay: bool,
+    /// Custom time control being edited (base seconds, increment).
+    custom: TimeControl,
+    /// The custom time control is the one chosen.
+    custom_on: bool,
 }
 
 struct AiJob {
@@ -96,6 +109,43 @@ struct ThinkStats {
     nps: u64,
     depth: u32,
     threads: usize,
+    nodes: u64,
+    /// Evaluation from White's point of view.
+    score: Option<Score>,
+}
+
+/// Our engine's score (side to move) as a display score for White.
+fn own_score(score: i32, white_to_move: bool) -> Score {
+    let s = if white_to_move { score } else { -score };
+    if s.abs() >= chess_engine::search::MATE_BOUND {
+        let plies = chess_engine::search::MATE - s.abs();
+        let moves = (plies + 1) / 2;
+        Score::Mate(if s > 0 { moves } else { -moves })
+    } else {
+        Score::Cp(s)
+    }
+}
+
+/// "+0,35", "−1,20", "M5", "−M3" (White's point of view).
+fn score_label(s: Score) -> String {
+    match s {
+        Score::Cp(cp) => {
+            let sign = if cp > 0 {
+                "+"
+            } else if cp < 0 {
+                "−"
+            } else {
+                ""
+            };
+            if cp.abs() >= 1000 {
+                format!("{sign}{},{}", cp.abs() / 100, cp.abs() % 100 / 10)
+            } else {
+                format!("{sign}{},{:02}", cp.abs() / 100, cp.abs() % 100)
+            }
+        }
+        Score::Mate(m) if m >= 0 => format!("M{m}"),
+        Score::Mate(m) => format!("−M{}", -m),
+    }
 }
 
 /// Transposition table size for the in-app engine.
@@ -151,6 +201,14 @@ struct App {
     /// The engine is kept between moves so its hash table stays warm.
     searcher: Arc<Mutex<Searcher>>,
     stats: Arc<Mutex<Option<ThinkStats>>>,
+    /// Engine against engine: MyChess plays the `human` side.
+    autoplay: bool,
+    /// When the finished game ended (to start the next one automatically).
+    ended_at: Option<f64>,
+    /// Our engine when it plays for the human side (its own hash table).
+    own_searcher: Arc<Mutex<Searcher>>,
+    own_stats: Arc<Mutex<Option<ThinkStats>>>,
+    custom_tc: TimeControl,
 }
 
 /// Graphics resources that depend on the screen size.
@@ -209,7 +267,7 @@ impl Layout {
         let m = (w.min(h) * 0.025).max(8.0);
         if w > h * 1.1 {
             // Landscape: board on the left, panel on the right.
-            let panel_w = (w * 0.31).clamp(260.0, 460.0);
+            let panel_w = (w * 0.36).clamp(260.0, 620.0);
             let avail_w = w - panel_w - 3.0 * m;
             let avail_h = h - 2.0 * m;
             let total = avail_w.min(avail_h);
@@ -219,7 +277,7 @@ impl Layout {
             let bx = (m + (avail_w - size) / 2.0).floor();
             let by = ((h - size) / 2.0).floor();
             let panel = Rect::new(w - panel_w - m, m, panel_w, h - 2.0 * m);
-            let unit = (panel_w / 17.0).clamp(13.0, 26.0).round();
+            let unit = (panel_w / 21.0).clamp(13.0, 24.0).round();
             let strip_h = unit * 3.3;
             Layout {
                 portrait: false,
@@ -328,6 +386,27 @@ fn thread_choices() -> Vec<usize> {
 
 const DESKTOP: bool = cfg!(not(any(target_os = "android", target_os = "ios")));
 
+/// "12,3 M", "850 k", "920".
+fn format_count(n: u64) -> String {
+    if n >= 1_000_000_000 {
+        format!("{:.1} G", n as f64 / 1e9).replace('.', ",")
+    } else if n >= 1_000_000 {
+        format!("{:.1} M", n as f64 / 1e6).replace('.', ",")
+    } else if n >= 10_000 {
+        format!("{} k", n / 1000)
+    } else {
+        n.to_string()
+    }
+}
+
+fn threads_label(n: usize) -> String {
+    if n > 1 {
+        format!("{n} threads")
+    } else {
+        "1 thread".to_string()
+    }
+}
+
 fn piece_points(kind: PieceKind) -> i32 {
     match kind {
         PieceKind::Pawn => 1,
@@ -381,6 +460,11 @@ impl App {
             anim: None,
             searcher: Arc::new(Mutex::new(Searcher::new(ENGINE_HASH_MB))),
             stats: Arc::new(Mutex::new(None)),
+            autoplay: false,
+            ended_at: None,
+            own_searcher: Arc::new(Mutex::new(Searcher::new(ENGINE_HASH_MB))),
+            own_stats: Arc::new(Mutex::new(None)),
+            custom_tc: TimeControl::new(15, 10),
         }
     }
 
@@ -397,10 +481,13 @@ impl App {
         self.anim = None;
         *self.stats.lock().unwrap() = None;
         *self.ext_stats.lock().unwrap() = None;
-        let searcher = self.searcher.clone();
+        *self.own_stats.lock().unwrap() = None;
+        self.ended_at = None;
         // Clearing waits for a stopped search to release the engine, so do it
         // off the UI thread.
-        std::thread::spawn(move || searcher.lock().unwrap().clear());
+        for searcher in [self.searcher.clone(), self.own_searcher.clone()] {
+            std::thread::spawn(move || searcher.lock().unwrap().clear());
+        }
         self.stockfish_new_game.store(true, Ordering::Relaxed);
         self.clock = self.tc.map(Clock::new);
         self.resigned = None;
@@ -418,6 +505,8 @@ impl App {
         self.tc = s.tc;
         self.human = s.human;
         self.threads = s.threads;
+        self.autoplay = s.autoplay;
+        self.custom_tc = s.custom;
         self.mode = Mode::VsComputer;
         self.series = Series::new(s.length);
         self.new_game();
@@ -436,6 +525,15 @@ impl App {
     /// Number of the game on the board within the series (1-based).
     fn game_number(&self) -> usize {
         self.series.records.len() + usize::from(!self.recorded)
+    }
+
+    /// Who plays the `human` side.
+    fn own_name(&self) -> String {
+        if self.autoplay {
+            "MyChess".to_string()
+        } else {
+            "Joueur".to_string()
+        }
     }
 
     fn rival_name(&self) -> String {
@@ -480,10 +578,8 @@ impl App {
     fn game_pgn(&self) -> String {
         let (white, black) = match self.mode {
             Mode::TwoPlayers => ("Joueur 1".to_string(), "Joueur 2".to_string()),
-            Mode::VsComputer if self.human == Side::White => {
-                ("Joueur".to_string(), self.rival_name())
-            }
-            Mode::VsComputer => (self.rival_name(), "Joueur".to_string()),
+            Mode::VsComputer if self.human == Side::White => (self.own_name(), self.rival_name()),
+            Mode::VsComputer => (self.rival_name(), self.own_name()),
         };
         let result = match self.result() {
             None => "*",
@@ -494,7 +590,7 @@ impl App {
         let mut tags = vec![
             (
                 "Event",
-                format!("MyChess : série contre {}", self.rival_name()),
+                format!("{} contre {}", self.own_name(), self.rival_name()),
             ),
             ("Site", "MyChess".to_string()),
             ("Date", self.series.date.clone()),
@@ -533,12 +629,25 @@ impl App {
             if !self.recorded && self.mode == Mode::VsComputer {
                 let pgn = self.game_pgn();
                 self.recorded = true;
+                self.ended_at = Some(now);
                 let outcome = match winner {
                     None => Outcome::Draw,
                     Some(w) if w == self.human => Outcome::Win,
                     Some(_) => Outcome::Loss,
                 };
                 self.series.records.push(Record { outcome, pgn });
+                if self.autoplay && DESKTOP {
+                    // Engine matches keep every game without asking.
+                    self.save_pgn();
+                }
+            }
+            // Engine matches go on by themselves.
+            if self.autoplay
+                && !self.series.is_finished()
+                && self.view.is_none()
+                && self.ended_at.is_some_and(|t| now - t > AUTO_NEXT_SECS)
+            {
+                self.next_game();
             }
         }
         if self.toast.as_ref().is_some_and(|(_, t)| now - t > 5.0) {
@@ -595,7 +704,7 @@ impl App {
     }
 
     fn is_human_turn(&self) -> bool {
-        self.mode == Mode::TwoPlayers || self.game.side_to_move() == self.human
+        self.mode == Mode::TwoPlayers || (!self.autoplay && self.game.side_to_move() == self.human)
     }
 
     fn undo(&mut self) {
@@ -639,6 +748,10 @@ impl App {
                 }
             }
             Action::SavePgn => self.save_pgn(),
+            Action::TakeOver => {
+                self.autoplay = false;
+                self.ai = None;
+            }
             Action::ViewStart => self.set_view(0),
             Action::ViewPrev => {
                 let cur = self.view.unwrap_or(self.game.ply_count());
@@ -652,6 +765,7 @@ impl App {
             Action::ViewEnd => self.set_view(usize::MAX),
             Action::ViewPly(p) => self.set_view(p),
             Action::ToggleMode => {
+                self.autoplay = false;
                 self.mode = match self.mode {
                     Mode::VsComputer => Mode::TwoPlayers,
                     Mode::TwoPlayers => Mode::VsComputer,
@@ -666,6 +780,9 @@ impl App {
                     length: self.series.length,
                     human: self.human,
                     threads: self.threads,
+                    autoplay: self.autoplay,
+                    custom: self.custom_tc,
+                    custom_on: self.tc.is_some_and(|tc| !TIME_CONTROLS.contains(&tc)),
                 })
             }
             Action::TogglePieces => self.piece_set = self.piece_set.next(),
@@ -713,7 +830,7 @@ impl App {
             self.ai = None;
             return;
         }
-        if self.game.side_to_move() == self.human {
+        if self.game.side_to_move() == self.human && !self.autoplay {
             return;
         }
         match &self.ai {
@@ -744,7 +861,40 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let now = get_time();
         let side = pos.side_to_move();
+        let white = side == Side::White;
         let threads = self.threads;
+        if self.autoplay && side == self.human {
+            // MyChess at full strength, on all the chosen threads.
+            let mut level = chess_engine::strength(chess_engine::MAX_STRENGTH);
+            level.time = match &self.clock {
+                Some(c) => std::time::Duration::from_secs_f64(c.budget(side, now)),
+                None => std::time::Duration::from_secs(5),
+            };
+            let history = self.game.history_hashes();
+            let (searcher, stats) = (self.own_searcher.clone(), self.own_stats.clone());
+            std::thread::spawn(move || {
+                let mut searcher = searcher.lock().unwrap();
+                if searcher.threads() != threads {
+                    searcher.set_threads(threads);
+                }
+                let m = chess_engine::think(&mut searcher, &pos, &history, level, stop, |i| {
+                    *stats.lock().unwrap() = Some(ThinkStats {
+                        nps: i.nps(),
+                        depth: i.depth,
+                        threads,
+                        nodes: i.nodes,
+                        score: Some(own_score(i.score, white)),
+                    });
+                });
+                let _ = tx.send(m);
+            });
+            self.ai = Some(AiJob {
+                rx,
+                started: now,
+                stop: job_stop,
+            });
+            return;
+        }
         match self.rival {
             Rival::Bot(i) => {
                 let mut level = chess_engine::strength(OPPONENTS[i].strength);
@@ -774,6 +924,8 @@ impl App {
                             nps: i.nps(),
                             depth: i.depth,
                             threads,
+                            nodes: i.nodes,
+                            score: Some(own_score(i.score, white)),
                         });
                     });
                     let _ = tx.send(m);
@@ -783,6 +935,17 @@ impl App {
                 let Some(path) = self.stockfish_path.clone() else {
                     return;
                 };
+                // Same opening book as MyChess, for a fair match.
+                let seed = (get_time() * 1e6) as u64 ^ self.game.ply_count() as u64;
+                if let Some(m) = chess_engine::book::book_move(&pos, seed) {
+                    let _ = tx.send(Some(m));
+                    self.ai = Some(AiJob {
+                        rx,
+                        started: now,
+                        stop: job_stop,
+                    });
+                    return;
+                }
                 let go = match &self.clock {
                     Some(c) => format!(
                         "wtime {} btime {} winc {} binc {}",
@@ -1114,9 +1277,14 @@ impl App {
             return (s, BRASS);
         }
         let stm = self.game.side_to_move();
-        let mut s = if self.mode == Mode::VsComputer && stm != self.human {
+        let mut s = if self.mode == Mode::VsComputer && (stm != self.human || self.autoplay) {
             let dots = ((get_time() * 2.5) as usize % 3) + 1;
-            format!("{} réfléchit{}", self.rival_name(), ".".repeat(dots))
+            let who = if stm == self.human {
+                self.own_name()
+            } else {
+                self.rival_name()
+            };
+            format!("{who} réfléchit{}", ".".repeat(dots))
         } else if self.mode == Mode::VsComputer {
             "À vous de jouer".to_string()
         } else {
@@ -1169,6 +1337,19 @@ impl App {
                 format!("Joueur {}", if side == Side::White { 1 } else { 2 }),
                 side_name(side).to_string(),
             ),
+            Mode::VsComputer if side == self.human && self.autoplay => {
+                let sub = match *self.own_stats.lock().unwrap() {
+                    Some(st) => format!(
+                        "{} · {} · {} · prof. {}",
+                        self.series.score_label(),
+                        format_nps(st.nps),
+                        threads_label(st.threads),
+                        st.depth
+                    ),
+                    None => format!("{} · {}", side_name(side), self.series.score_label()),
+                };
+                ("MyChess".to_string(), sub)
+            }
             Mode::VsComputer if side == self.human => {
                 let sub = if self.series.length > 1 {
                     format!(
@@ -1184,31 +1365,12 @@ impl App {
                 ("Vous".to_string(), sub)
             }
             Mode::VsComputer => {
-                let (elo, stats) = match self.rival {
-                    Rival::Bot(i) => (
-                        format!("≈ {} Elo", OPPONENTS[i].elo),
-                        *self.stats.lock().unwrap(),
-                    ),
-                    Rival::Stockfish(st) => {
-                        let ext = *self.ext_stats.lock().unwrap();
-                        let threads = match st {
-                            SfStrength::Full => self.threads,
-                            SfStrength::Elo(_) => 1,
-                        };
-                        let elo = match st {
-                            SfStrength::Elo(e) => format!("{e} Elo"),
-                            SfStrength::Full => "pleine puissance".to_string(),
-                        };
-                        (
-                            elo,
-                            ext.map(|e| ThinkStats {
-                                nps: e.nps,
-                                depth: e.depth,
-                                threads,
-                            }),
-                        )
-                    }
+                let elo = match self.rival {
+                    Rival::Bot(i) => format!("≈ {} Elo", OPPONENTS[i].elo),
+                    Rival::Stockfish(SfStrength::Elo(e)) => format!("{e} Elo"),
+                    Rival::Stockfish(SfStrength::Full) => "pleine puissance".to_string(),
                 };
+                let stats = self.rival_stats();
                 // Stockfish's name already tells its strength.
                 let elo_part = match self.rival {
                     Rival::Bot(_) => format!("{elo} · "),
@@ -1219,17 +1381,104 @@ impl App {
                     Some(st) => format!(
                         "{elo_part}{} · {} · prof. {}",
                         format_nps(st.nps),
-                        if st.threads > 1 {
-                            format!("{} threads", st.threads)
-                        } else {
-                            "1 thread".to_string()
-                        },
+                        threads_label(st.threads),
                         st.depth
                     ),
                     None => format!("{} · {elo}", side_name(side)),
                 };
                 (self.rival_name(), sub)
             }
+        }
+    }
+
+    /// The opponent engine's latest search statistics.
+    fn rival_stats(&self) -> Option<ThinkStats> {
+        match self.rival {
+            Rival::Bot(_) => *self.stats.lock().unwrap(),
+            Rival::Stockfish(st) => {
+                let threads = match st {
+                    SfStrength::Full => self.threads,
+                    SfStrength::Elo(_) => 1,
+                };
+                let flip = self.human == Side::White; // Stockfish has Black
+                self.ext_stats.lock().unwrap().map(|e| ThinkStats {
+                    nps: e.nps,
+                    depth: e.depth,
+                    threads,
+                    nodes: e.nodes,
+                    // Stockfish speaks for the side it plays.
+                    score: e.score.map(|sc| match sc {
+                        Score::Cp(c) if flip => Score::Cp(-c),
+                        Score::Mate(m) if flip => Score::Mate(-m),
+                        other => other,
+                    }),
+                })
+            }
+        }
+    }
+
+    /// Engine statistics table (landscape panel): one row per engine.
+    fn draw_stats(&self, r: Rect, l: &Layout, gfx: &Gfx) {
+        let u = l.unit;
+        let mut rows: Vec<(String, Option<ThinkStats>)> = Vec::new();
+        if self.autoplay {
+            rows.push(("MyChess".to_string(), *self.own_stats.lock().unwrap()));
+        }
+        rows.push((self.rival_name(), self.rival_stats()));
+        rounded_rect(r, u * 0.5, CARD_BG);
+        let fs = (u * 0.78).round();
+        let head = ["Moteur", "Éval.", "Prof.", "Vitesse", "Nœuds", "Thr."];
+        // Column starts, as fractions of the width.
+        let cols = [0.0, 0.29, 0.445, 0.555, 0.725, 0.855];
+        let x0 = r.x + u * 0.6;
+        let w = r.w - u * 1.2;
+        let row_h = u * 1.35;
+        let mut y = r.y + u * 0.3;
+        for (k, h) in head.iter().enumerate() {
+            text(
+                h,
+                x0 + w * cols[k],
+                y + row_h * 0.7,
+                &gfx.fonts.bold,
+                fs * 0.92,
+                MUTED,
+            );
+        }
+        y += row_h;
+        for (name, st) in rows {
+            let cells = match st {
+                Some(st) => vec![
+                    name,
+                    st.score.map_or("–".to_string(), score_label),
+                    st.depth.to_string(),
+                    format_nps(st.nps).replace(" pos/s", "/s"),
+                    format_count(st.nodes),
+                    st.threads.to_string(),
+                ],
+                None => vec![
+                    name,
+                    "–".into(),
+                    "–".into(),
+                    "–".into(),
+                    "–".into(),
+                    "–".into(),
+                ],
+            };
+            for (k, c) in cells.iter().enumerate() {
+                let cw = if k + 1 < cols.len() {
+                    cols[k + 1] - cols[k]
+                } else {
+                    1.0 - cols[k]
+                };
+                let font = if k == 0 {
+                    &gfx.fonts.bold
+                } else {
+                    &gfx.fonts.regular
+                };
+                let c = ellipsize(c, font, fs, w * cw - u * 0.3);
+                text(&c, x0 + w * cols[k], y + row_h * 0.7, font, fs, IVORY);
+            }
+            y += row_h;
         }
     }
 
@@ -1377,6 +1626,9 @@ impl App {
         let kinds_changes = caps.windows(2).filter(|w| w[0] != w[1]).count() as f32;
         let n = caps.len() as f32;
         let natural = icon + (n - 1.0).max(0.0) * icon * 0.42 + kinds_changes * icon * 0.22;
+        if clocked && natural > avail {
+            return; // no room beside the clock: the balance above is enough
+        }
         let k = if natural > avail && n > 1.0 {
             ((avail - icon) / (natural - icon)).max(0.3)
         } else {
@@ -1457,12 +1709,16 @@ impl App {
                 },
                 true,
             ),
-            ("Annuler le coup".to_string(), Action::Undo, false),
+            if self.autoplay {
+                ("Prendre la main".to_string(), Action::TakeOver, false)
+            } else {
+                ("Annuler le coup".to_string(), Action::Undo, false)
+            },
             ("Abandonner".to_string(), Action::Resign, false),
             (
                 match self.mode {
-                    Mode::VsComputer => "Mode : contre l'ordinateur".to_string(),
-                    Mode::TwoPlayers => "Mode : deux joueurs".to_string(),
+                    Mode::VsComputer => "Mode : ordinateur".to_string(),
+                    Mode::TwoPlayers => "Mode : 2 joueurs".to_string(),
                 },
                 Action::ToggleMode,
                 false,
@@ -1525,8 +1781,13 @@ impl App {
     fn draw_moves(&self, area: Rect, l: &Layout, gfx: &Gfx) -> Option<usize> {
         let rows = self.move_rows();
         let size = (l.unit * 0.92).round();
-        let line = size * 1.55;
-        let fit = ((area.h / line).floor() as usize).max(1);
+        let line = size * 1.5;
+        // A wide panel shows the moves in two columns, like a score sheet.
+        let blocks = if area.w > l.unit * 18.0 { 2 } else { 1 };
+        let gap = l.unit * 1.2;
+        let block_w = (area.w - gap * (blocks as f32 - 1.0)) / blocks as f32;
+        let per_block = ((area.h / line).floor() as usize).max(1);
+        let fit = per_block * blocks;
         let total = self.game.ply_count();
         // The highlighted ply: the one reviewed, or the last one played.
         let current = self.view.unwrap_or(total);
@@ -1536,25 +1797,27 @@ impl App {
         } else {
             (focus_row + 1).saturating_sub(fit).min(rows.len() - fit)
         };
-        let col_n = area.x;
-        let col_w = area.x + area.w * 0.18;
-        let col_b = area.x + area.w * 0.58;
         let mouse = Vec2::from(mouse_position());
         let released = is_mouse_button_released(MouseButton::Left);
         let mut clicked = None;
         for (i, (n, w, b)) in rows[start..].iter().enumerate().take(fit) {
-            let y = area.y + line * (i as f32 + 0.75);
-            if i % 2 == 0 {
+            let (blk, row) = (i / per_block, i % per_block);
+            let bx = area.x + blk as f32 * (block_w + gap);
+            let col_n = bx;
+            let col_w = bx + block_w * 0.2;
+            let col_b = bx + block_w * 0.6;
+            let y = area.y + line * (row as f32 + 0.75);
+            if row % 2 == 0 {
                 draw_rectangle(
-                    area.x - l.unit * 0.3,
+                    bx - l.unit * 0.3,
                     y - size * 1.05,
-                    area.w + l.unit * 0.6,
+                    block_w + l.unit * 0.6,
                     line,
                     Color::new(1.0, 0.95, 0.85, 0.03),
                 );
             }
             text(&format!("{n}."), col_n, y, &gfx.fonts.regular, size, MUTED);
-            for (k, (san, x, x_end)) in [(w, col_w, col_b), (b, col_b, area.x + area.w)]
+            for (k, (san, x, x_end)) in [(w, col_w, col_b), (b, col_b, bx + block_w)]
                 .into_iter()
                 .enumerate()
             {
@@ -1686,7 +1949,7 @@ impl App {
             let inner = Rect::new(p.x + u, p.y + u, p.w - 2.0 * u, p.h - 2.0 * u);
 
             // Title.
-            let tsize = (u * 1.9).round();
+            let tsize = (u * 1.5).round();
             text_in(
                 "MyChess",
                 Rect::new(inner.x, inner.y, inner.w, u * 2.2),
@@ -1695,7 +1958,7 @@ impl App {
                 BRASS,
                 true,
             );
-            let rule_y = inner.y + u * 2.7;
+            let rule_y = inner.y + u * 2.3;
             draw_line(
                 inner.x + inner.w * 0.25,
                 rule_y,
@@ -1711,8 +1974,9 @@ impl App {
 
             // Buttons at the bottom, bottom player strip right above them.
             let n_buttons = self.buttons().len();
-            let rows = 1 + (n_buttons - 1).div_ceil(2);
-            let btn_h = (u * 2.4) * rows as f32 + u * 0.5 * (rows as f32 - 1.0);
+            let btn_cols = if inner.w > u * 19.0 { 3 } else { 2 };
+            let rows = 1 + (n_buttons - 1).div_ceil(btn_cols);
+            let btn_h = (u * 2.1) * rows as f32 + u * 0.5 * (rows as f32 - 1.0);
             let btn_area = Rect::new(inner.x, inner.y + inner.h - btn_h, inner.w, btn_h);
             let bottom_strip = Rect::new(inner.x, btn_area.y - u * 1.2 - strip_h, inner.w, strip_h);
             self.draw_strip(bottom_strip, bottom_side, l, gfx);
@@ -1729,7 +1993,13 @@ impl App {
             }
             let nav_r = Rect::new(inner.x, y - ssize * 0.5, inner.w, u * 1.8);
             let nav = self.draw_nav(nav_r, l, gfx);
-            let list_top = nav_r.y + nav_r.h + u * 0.5;
+            let mut list_top = nav_r.y + nav_r.h + u * 0.5;
+            if self.mode == Mode::VsComputer {
+                let rows = 2.0 + if self.autoplay { 1.0 } else { 0.0 };
+                let card = Rect::new(inner.x, list_top, inner.w, u * (0.6 + 1.35 * rows));
+                self.draw_stats(card, l, gfx);
+                list_top = card.y + card.h + u * 0.5;
+            }
             let list = Rect::new(
                 inner.x,
                 list_top,
@@ -1752,7 +2022,7 @@ impl App {
                     gfx,
                 );
             }
-            self.draw_buttons(btn_area, 2, l, gfx)
+            self.draw_buttons(btn_area, btn_cols, l, gfx)
                 .or(nav)
                 .or(picked.map(Action::ViewPly))
         }
@@ -2151,6 +2421,24 @@ impl App {
             *y += u * 1.4;
         };
 
+        // Who faces the opponent: the player, or our engine.
+        section(
+            &mut y,
+            "Face à lui",
+            if s.autoplay {
+                "MyChess à pleine puissance joue seul, la série s'enchaîne"
+            } else {
+                "c'est vous qui jouez"
+            },
+        );
+        let mut f = Flow::new(body.x, y, body.w, chip_h, u * 0.5);
+        for (label, auto) in [("Vous", false), ("MyChess (notre moteur)", true)] {
+            if chip(f.next(chip_w(label)), label, font, fs, s.autoplay == auto) {
+                s.autoplay = auto;
+            }
+        }
+        y = f.bottom() + u * 0.9;
+
         // Stockfish strength.
         if let Rival::Stockfish(cur) = s.rival {
             let hint = match cur {
@@ -2184,14 +2472,74 @@ impl App {
             s.tc.is_none(),
         ) {
             s.tc = None;
+            s.custom_on = false;
         }
         for tc in TIME_CONTROLS {
             let label = tc.label();
-            if chip(f.next(chip_w(&label)), &label, font, fs, s.tc == Some(tc)) {
+            let on = !s.custom_on && s.tc == Some(tc);
+            if chip(f.next(chip_w(&label)), &label, font, fs, on) {
                 s.tc = Some(tc);
+                s.custom_on = false;
             }
         }
+        let is_custom = s.custom_on;
+        let label = "Personnalisée…";
+        if chip(f.next(chip_w(label)), label, font, fs, is_custom) {
+            s.tc = Some(s.custom);
+            s.custom_on = true;
+        }
         y = f.bottom() + u * 0.9;
+        if is_custom {
+            // Base time and increment, with − / + steppers.
+            let mut changed = false;
+            let mut f = Flow::new(body.x, y, body.w, chip_h, u * 0.5);
+            let base_min = s.custom.base_secs / 60;
+            let steppers: [(&str, String, &[u32], u32, bool); 2] = [
+                (
+                    "Temps initial",
+                    format!("{base_min} min"),
+                    &CUSTOM_BASES,
+                    base_min,
+                    true,
+                ),
+                (
+                    "Incrément",
+                    format!("+{} s", s.custom.inc_secs),
+                    &CUSTOM_INCS,
+                    s.custom.inc_secs,
+                    false,
+                ),
+            ];
+            for (name, value, list, cur, is_base) in steppers {
+                let r = f.next(text_width(name, font, fs) + u * 0.6);
+                text_in(name, r, font, fs, MUTED, false);
+                let minus = f.next(chip_h);
+                let shown = f.next(u * 4.2);
+                let plus = f.next(chip_h);
+                f.x += u * 0.8;
+                text_in(&value, shown, &gfx.fonts.bold, fs, IVORY, true);
+                let i = list.iter().position(|&v| v >= cur).unwrap_or(0);
+                let mut pick = None;
+                if button(minus, "−", &gfx.fonts.bold, fs, false) && i > 0 {
+                    pick = Some(list[i - 1]);
+                }
+                if button(plus, "+", &gfx.fonts.bold, fs, false) && i + 1 < list.len() {
+                    pick = Some(list[i + 1]);
+                }
+                if let Some(v) = pick {
+                    changed = true;
+                    if is_base {
+                        s.custom.base_secs = v * 60;
+                    } else {
+                        s.custom.inc_secs = v;
+                    }
+                }
+            }
+            if changed {
+                s.tc = Some(s.custom);
+            }
+            y = f.bottom() + u * 0.9;
+        }
 
         // Number of games.
         section(
@@ -2211,7 +2559,11 @@ impl App {
         // Colors.
         section(
             &mut y,
-            "Vos pièces",
+            if s.autoplay {
+                "Pièces de MyChess"
+            } else {
+                "Vos pièces"
+            },
             if s.length > 1 {
                 "pour la 1re partie, puis on alterne"
             } else {
@@ -2230,6 +2582,13 @@ impl App {
         // Computing power.
         let max = max_threads();
         let note = match s.rival {
+            Rival::Stockfish(SfStrength::Elo(_)) if s.autoplay => {
+                format!("{max} disponibles · pour MyChess (Stockfish bridé joue sur 1)")
+            }
+            Rival::Stockfish(SfStrength::Full) if s.autoplay => {
+                format!("{max} disponibles · pour MyChess et pour Stockfish")
+            }
+            _ if s.autoplay => format!("{max} disponibles · pour MyChess"),
             Rival::Stockfish(SfStrength::Elo(_)) => {
                 format!("{max} disponibles · Stockfish bridé n'en utilise qu'un")
             }
@@ -2296,6 +2655,7 @@ impl App {
         let vs = self.mode == Mode::VsComputer;
         let title = match winner {
             None => "Partie nulle".to_string(),
+            Some(w) if vs && self.autoplay && w == self.human => "MyChess gagne".to_string(),
             Some(w) if vs && w == self.human => "Victoire !".to_string(),
             Some(_) if vs => format!("{} l'emporte", self.rival_name()),
             Some(w) => format!("Les {} gagnent", side_name(w).to_lowercase()),
@@ -2363,10 +2723,15 @@ impl App {
             );
         }
         let mut labels: Vec<(&str, u8)> = Vec::new();
+        let countdown;
         let next = if !vs || self.series.length == 1 {
             "Rejouer"
         } else if self.series.is_finished() {
             "Rejouer la série"
+        } else if let (true, Some(t)) = (self.autoplay, self.ended_at) {
+            let left = (AUTO_NEXT_SECS - (get_time() - t)).ceil().max(1.0);
+            countdown = format!("Suivante ({left} s)");
+            &countdown
         } else {
             "Partie suivante"
         };
@@ -2462,8 +2827,8 @@ fn draw_reason(r: DrawReason) -> &'static str {
 fn window_conf() -> Conf {
     Conf {
         window_title: "MyChess".to_owned(),
-        window_width: 1100,
-        window_height: 760,
+        window_width: 1480,
+        window_height: 940,
         high_dpi: true,
         // Many phone GPUs offer no 8x (sometimes no) multisampled surface, and
         // miniquad aborts when none matches: that was a black screen on
