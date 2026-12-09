@@ -259,7 +259,16 @@ impl Gfx {
     }
 }
 
+/// Landscape side panel proportions, in units (see `draw_panels`).
+const PANEL_STRIP_UNITS: f32 = 3.0;
+const PANEL_NAV_UNITS: f32 = 1.6;
+const PANEL_BUTTON_UNITS: f32 = 1.9;
+const PANEL_BUTTON_GAP: f32 = 0.45;
+/// Room kept for at least a few moves of the score sheet.
+const PANEL_MIN_MOVES_UNITS: f32 = 4.0;
+
 /// Screen geometry computed every frame (handles rotation and resizing).
+#[derive(Clone, Copy)]
 struct Layout {
     portrait: bool,
     /// Top-left of the 8x8 playing area.
@@ -292,8 +301,8 @@ impl Layout {
             let bx = (m + (avail_w - size) / 2.0).floor();
             let by = ((h - size) / 2.0).floor();
             let panel = Rect::new(w - panel_w - m, m, panel_w, h - 2.0 * m);
-            let unit = (panel_w / 21.0).clamp(13.0, 24.0).round();
-            let strip_h = unit * 3.3;
+            let unit = (panel_w / 22.0).clamp(12.0, 22.0).round();
+            let strip_h = unit * PANEL_STRIP_UNITS;
             Layout {
                 portrait: false,
                 board_x: bx + border,
@@ -1485,25 +1494,40 @@ impl App {
         }
         rows.push((self.rival_name(), self.rival_stats()));
         rounded_rect(r, u * 0.5, CARD_BG);
-        let fs = (u * 0.78).round();
+        let fs = (u * 0.72).round();
+        let hs = (u * 0.62).round();
         let head = ["Moteur", "Éval.", "Prof.", "Vitesse", "Nœuds", "Thr."];
-        // Column starts, as fractions of the width.
-        let cols = [0.0, 0.29, 0.445, 0.555, 0.725, 0.855];
+        // Column bounds, as fractions of the width: the name is left-aligned,
+        // the figures are right-aligned so they line up under their header.
+        let bounds = [
+            (0.0, 0.32),
+            (0.32, 0.46),
+            (0.46, 0.57),
+            (0.57, 0.76),
+            (0.76, 0.91),
+            (0.91, 1.0),
+        ];
         let x0 = r.x + u * 0.6;
         let w = r.w - u * 1.2;
-        let row_h = u * 1.35;
-        let mut y = r.y + u * 0.3;
+        let head_h = u * 1.0;
+        let row_h = u * 1.2;
+        let cell = |s: &str, k: usize, y: f32, font: &Font, size: f32, color: Color| {
+            let (a, b) = bounds[k];
+            let room = w * (b - a) - u * 0.25;
+            let s = ellipsize(s, font, size, room);
+            let x = if k == 0 {
+                x0 + w * a
+            } else {
+                x0 + w * b - text_width(&s, font, size)
+            };
+            text(&s, x, y, font, size, color);
+        };
+        let mut y = r.y + u * 0.25;
         for (k, h) in head.iter().enumerate() {
-            text(
-                h,
-                x0 + w * cols[k],
-                y + row_h * 0.7,
-                &gfx.fonts.bold,
-                fs * 0.92,
-                MUTED,
-            );
+            cell(h, k, y + head_h * 0.72, &gfx.fonts.regular, hs, MUTED);
         }
-        y += row_h;
+        y += head_h;
+        draw_line(x0, y, x0 + w, y, 1.0, Color::new(0.85, 0.70, 0.42, 0.12));
         for (name, st) in rows {
             let cells = match st {
                 Some(st) => vec![
@@ -1524,21 +1548,21 @@ impl App {
                 ],
             };
             for (k, c) in cells.iter().enumerate() {
-                let cw = if k + 1 < cols.len() {
-                    cols[k + 1] - cols[k]
-                } else {
-                    1.0 - cols[k]
-                };
                 let font = if k == 0 {
                     &gfx.fonts.bold
                 } else {
                     &gfx.fonts.regular
                 };
-                let c = ellipsize(c, font, fs, w * cw - u * 0.3);
-                text(&c, x0 + w * cols[k], y + row_h * 0.7, font, fs, IVORY);
+                cell(c, k, y + row_h * 0.7, font, fs, IVORY);
             }
             y += row_h;
         }
+    }
+
+    /// Height of the engine stats card, in units.
+    fn stats_units(&self) -> f32 {
+        let rows = if self.autoplay { 2.0 } else { 1.0 };
+        0.5 + 1.0 + 1.2 * rows
     }
 
     fn draw_strip(&self, r: Rect, side: Side, l: &Layout, gfx: &mut Gfx) {
@@ -1807,7 +1831,7 @@ impl App {
         let list = self.buttons();
         // The primary button spans a full row.
         let rows = 1 + (list.len() - 1).div_ceil(cols);
-        let gap = l.unit * 0.5;
+        let gap = l.unit * PANEL_BUTTON_GAP;
         let bh = ((area.h - gap * (rows as f32 - 1.0)) / rows as f32).min(l.unit * 2.6);
         let top = area.y + area.h - (bh * rows as f32 + gap * (rows as f32 - 1.0));
         let bw = (area.w - gap * (cols as f32 - 1.0)) / cols as f32;
@@ -2010,16 +2034,67 @@ impl App {
             self.draw_buttons(area, 3, l, gfx).or(nav)
         } else {
             let p = l.panel;
+            // Everything in the panel scales with one unit, chosen so the
+            // whole column (title, both players, status, review buttons,
+            // engine stats, a few moves, buttons) fits the panel's height:
+            // short windows get a smaller, still proportioned, panel instead
+            // of overlapping blocks.
+            let n_buttons = self.buttons().len();
+            let stats_units = if self.mode == Mode::VsComputer {
+                self.stats_units() + 0.5
+            } else {
+                0.0
+            };
+            let (status, color) = self.status_text();
+            let status_lines = wrap(&status, &gfx.fonts.bold, (u * 1.0).round(), p.w - 2.0 * u)
+                .len()
+                .max(1) as f32;
+            let need_for = |cols: usize| {
+                let rows = (1 + (n_buttons - 1).div_ceil(cols)) as f32;
+                2.0 // panel padding
+                    + 3.1 // title and rule
+                    + 2.0 * PANEL_STRIP_UNITS
+                    + 0.7
+                    + 1.0 * (0.45 + 1.3 * status_lines)
+                    + PANEL_NAV_UNITS
+                    + 0.5
+                    + stats_units
+                    + PANEL_MIN_MOVES_UNITS
+                    + 0.7
+                    + 1.0
+                    + rows * PANEL_BUTTON_UNITS
+                    + (rows - 1.0) * PANEL_BUTTON_GAP
+            };
+            let fit = |cols: usize| (l.unit.min(p.h / need_for(cols))).floor().max(8.0);
+            // Two or three columns of buttons: whichever gives the larger
+            // button labels (three columns leave more room for the moves).
+            let labels: Vec<String> = self.buttons().into_iter().skip(1).map(|b| b.0).collect();
+            let label_size = |cols: usize| {
+                let u = fit(cols);
+                let gap = u * PANEL_BUTTON_GAP;
+                let bw = (p.w - 2.0 * u - gap * (cols as f32 - 1.0)) / cols as f32;
+                let size = labels
+                    .iter()
+                    .map(|t| fit_size(t, &gfx.fonts.regular, u * 0.95, bw * 0.88))
+                    .fold(u * 0.95, f32::min);
+                (u, size)
+            };
+            let ((u2, s2), (u3, s3)) = (label_size(2), label_size(3));
+            let (u, btn_cols) = if s3 >= s2 * 0.97 { (u3, 3) } else { (u2, 2) };
+            let strip_h = (u * PANEL_STRIP_UNITS).round();
+            let lu = Layout { unit: u, ..*l };
+            let l = &lu;
+
             soft_shadow(p, u, u * 1.2, vec2(0.0, u * 0.4), 0.45);
             rounded_rect(p, u * 0.8, PANEL_BG);
             rounded_outline(p, u * 0.8, 1.0, Color::new(0.85, 0.70, 0.42, 0.18));
             let inner = Rect::new(p.x + u, p.y + u, p.w - 2.0 * u, p.h - 2.0 * u);
 
             // Title.
-            let tsize = (u * 1.5).round();
+            let tsize = (u * 1.4).round();
             text_in(
                 "MyChess",
-                Rect::new(inner.x, inner.y, inner.w, u * 2.2),
+                Rect::new(inner.x, inner.y, inner.w, u * 2.0),
                 &gfx.fonts.title,
                 tsize,
                 BRASS,
@@ -2035,35 +2110,31 @@ impl App {
                 BRASS_SOFT,
             );
 
-            let strip_h = l.top_strip.h;
-            let top_strip = Rect::new(inner.x, rule_y + u * 0.9, inner.w, strip_h);
+            let top_strip = Rect::new(inner.x, rule_y + u * 0.8, inner.w, strip_h);
             self.draw_strip(top_strip, top_side, l, gfx);
 
             // Buttons at the bottom, bottom player strip right above them.
-            let n_buttons = self.buttons().len();
-            let btn_cols = if inner.w > u * 19.0 { 3 } else { 2 };
             let rows = 1 + (n_buttons - 1).div_ceil(btn_cols);
-            let btn_h = (u * 2.1) * rows as f32 + u * 0.5 * (rows as f32 - 1.0);
+            let btn_h =
+                (u * PANEL_BUTTON_UNITS) * rows as f32 + u * PANEL_BUTTON_GAP * (rows as f32 - 1.0);
             let btn_area = Rect::new(inner.x, inner.y + inner.h - btn_h, inner.w, btn_h);
-            let bottom_strip = Rect::new(inner.x, btn_area.y - u * 1.2 - strip_h, inner.w, strip_h);
+            let bottom_strip = Rect::new(inner.x, btn_area.y - u * 1.0 - strip_h, inner.w, strip_h);
             self.draw_strip(bottom_strip, bottom_side, l, gfx);
 
             // Status and move list between the strips.
-            let mid_top = top_strip.y + strip_h + u * 0.8;
-            let (status, color) = self.status_text();
-            let ssize = (u * 1.05).round();
+            let mid_top = top_strip.y + strip_h + u * 0.7;
+            let ssize = (u * 1.0).round();
             let lines = wrap(&status, &gfx.fonts.bold, ssize, inner.w);
             let mut y = mid_top + ssize;
             for line in &lines {
                 text(line, inner.x, y, &gfx.fonts.bold, ssize, color);
                 y += ssize * 1.3;
             }
-            let nav_r = Rect::new(inner.x, y - ssize * 0.5, inner.w, u * 1.8);
+            let nav_r = Rect::new(inner.x, y - ssize * 0.55, inner.w, u * PANEL_NAV_UNITS);
             let nav = self.draw_nav(nav_r, l, gfx);
             let mut list_top = nav_r.y + nav_r.h + u * 0.5;
             if self.mode == Mode::VsComputer {
-                let rows = 2.0 + if self.autoplay { 1.0 } else { 0.0 };
-                let card = Rect::new(inner.x, list_top, inner.w, u * (0.6 + 1.35 * rows));
+                let card = Rect::new(inner.x, list_top, inner.w, u * self.stats_units());
                 self.draw_stats(card, l, gfx);
                 list_top = card.y + card.h + u * 0.5;
             }
@@ -2071,7 +2142,7 @@ impl App {
                 inner.x,
                 list_top,
                 inner.w,
-                bottom_strip.y - u * 0.8 - list_top,
+                bottom_strip.y - u * 0.7 - list_top,
             );
             let mut picked = None;
             if list.h > u * 1.5 {
@@ -3210,7 +3281,22 @@ fn window_conf() -> Conf {
             4
         },
         window_resizable: true,
+        icon: Some(window_icon()),
         ..Default::default()
+    }
+}
+
+/// The app icon for the window and the taskbar (tools/icon.py).
+fn window_icon() -> miniquad::conf::Icon {
+    fn rgba<const N: usize>(png: &[u8]) -> [u8; N] {
+        let img = Image::from_file_with_format(png, Some(ImageFormat::Png))
+            .expect("embedded icon is a valid PNG");
+        img.bytes.try_into().expect("icon size")
+    }
+    miniquad::conf::Icon {
+        small: rgba(include_bytes!("../assets/icon/png/icon-16.png")),
+        medium: rgba(include_bytes!("../assets/icon/png/icon-32.png")),
+        big: rgba(include_bytes!("../assets/icon/png/icon-64.png")),
     }
 }
 
