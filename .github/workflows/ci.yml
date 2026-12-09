@@ -1,73 +1,108 @@
 name: CI
 
+# No GitHub-hosted runner is used: everything runs on Charles's own agents.
+#  - VPS agent (self-hosted, Linux): tests, Linux, Windows (cross-compiled with
+#    MinGW) and Android builds.
+#  - MacBook agent (self-hosted, macOS): macOS app and iOS app.
+# Run it by hand (Actions > CI > Run workflow) or push a tag v*: both also
+# publish a GitHub release with every platform's download.
+
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: Plates-formes à construire
+        type: choice
+        options: [toutes, macos]
+        default: toutes
 
 env:
   CARGO_TERM_COLOR: always
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Tests du moteur
-    runs-on: ubuntu-latest
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'macos'
+    runs-on: [self-hosted, Linux]
     steps:
       - uses: actions/checkout@v4
+      - name: Linux deps
+        run: ./ci/selfhosted-linux-deps.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - name: Linux deps (macroquad)
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test -p chess-engine --release
 
-  desktop:
-    name: Build ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  linux-windows:
+    name: Build Linux + Windows
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'macos'
+    runs-on: [self-hosted, Linux]
     steps:
       - uses: actions/checkout@v4
+      - name: Linux deps (macroquad, MinGW)
+        run: ./ci/selfhosted-linux-deps.sh
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Linux
+        run: cargo build --release
+      - name: Windows (MinGW cross-compilation)
+        run: cargo build --release --target x86_64-pc-windows-gnu
+      - name: Package
+        run: |
+          mkdir -p dist
+          rm -rf pkg && mkdir -p pkg/MyChess
+          cp target/release/mychess pkg/MyChess/
+          cp assets/icon/png/icon-256.png pkg/MyChess/mychess.png
+          printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=MyChess' \
+            'Comment=Jeu d’échecs' 'Exec=mychess' 'Icon=mychess' \
+            'Categories=Game;BoardGame;' > pkg/MyChess/mychess.desktop
+          tar -czf dist/MyChess-linux-x86_64.tar.gz -C pkg MyChess
+          (cd target/x86_64-pc-windows-gnu/release && zip -9 "$GITHUB_WORKSPACE/dist/MyChess-windows-x86_64.zip" mychess.exe)
       - uses: actions/upload-artifact@v4
         with:
-          name: mychess-${{ matrix.os }}
-          path: |
-            target/release/mychess
-            target/release/mychess.exe
-
-  ios:
-    name: Build iOS (simulateur, sans signature)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+          name: mychess-linux
+          path: dist/MyChess-linux-x86_64.tar.gz
+      - uses: actions/upload-artifact@v4
         with:
-          targets: aarch64-apple-ios, aarch64-apple-ios-sim
-      - run: cargo build --release --target aarch64-apple-ios-sim
-      - run: cargo build --release --target aarch64-apple-ios
+          name: mychess-windows
+          path: dist/MyChess-windows-x86_64.zip
 
   android:
     name: Build APK Android
-    runs-on: ubuntu-latest
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'macos'
+    runs-on: [self-hosted, Linux]
+    env:
+      NDK_VERSION: 27.2.12479018
     steps:
       - uses: actions/checkout@v4
+      - name: Linux deps
+        run: ./ci/selfhosted-linux-deps.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: armv7-linux-androideabi, aarch64-linux-android, x86_64-linux-android
-      # The runner ships the Android SDK, NDK and a JDK. We add the Android 35
-      # platform so the APK targets a recent Android (Play Protect blocks apps
-      # built for old versions), and use the current cargo-quad-apk.
-      - name: Android SDK 35
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      # Android 35 platform so the APK targets a recent Android (Play Protect
+      # blocks apps built for old versions).
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 ndk;${{ env.NDK_VERSION }}'
+      - name: Android env
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
-          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
       - run: cargo install --locked --git https://github.com/not-fl3/cargo-quad-apk
       - run: cargo quad-apk build --release
@@ -77,30 +112,65 @@ jobs:
           aapt dump badging "$APK" | grep -iE "sdkVersion|package:"
           aapt dump xmltree "$APK" AndroidManifest.xml | grep -A10 "E: activity" | grep -q "exported" || { echo "activity is not exported"; exit 1; }
           apksigner verify --verbose "$APK" | head -5
+          mkdir -p dist && cp "$APK" dist/MyChess-android.apk
       - uses: actions/upload-artifact@v4
         with:
           name: mychess-android
-          path: target/android-artifacts/release/apk/*.apk
+          path: dist/MyChess-android.apk
 
-  android-smoke:
-    name: Test APK sur émulateur Android
-    needs: android
-    runs-on: ubuntu-latest
+  apple:
+    name: Build macOS + iOS
+    runs-on: [self-hosted, macOS]
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin, aarch64-apple-ios, aarch64-apple-ios-sim
+      - name: macOS (universal app)
+        run: ./ci/apple-package.sh macos
+      - name: iOS (unsigned device app + simulator app)
+        if: inputs.platforms != 'macos'
+        run: ./ci/apple-package.sh ios
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mychess-macos
+          path: dist/MyChess-macos-universal.zip
+      - uses: actions/upload-artifact@v4
+        if: inputs.platforms != 'macos'
+        with:
+          name: mychess-ios
+          path: |
+            dist/MyChess-ios-unsigned.zip
+            dist/MyChess-ios-simulator.zip
+
+  release:
+    name: Publier la version
+    # always(): a macOS-only run skips the other build jobs; publish anyway
+    # as long as nothing failed.
+    if: >-
+      always() && !failure() && !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [test, linux-windows, android, apple]
+    runs-on: [self-hosted, Linux]
+    permissions:
+      contents: write
+    steps:
+      - run: rm -rf dist
       - uses: actions/download-artifact@v4
         with:
-          name: mychess-android
-          path: apk
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
         with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: ./ci/android-smoke.sh
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.run_number) }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('MyChess build {0} ({1})', github.run_number, github.ref_name) }}
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          body: |
+            Builds for every platform, made on the self-hosted agents.
+            - Windows: MyChess-windows-x86_64.zip (unzip, run mychess.exe)
+            - macOS: MyChess-macos-universal.zip (Apple Silicon + Intel; first launch: right-click > Open)
+            - Android: MyChess-android.apk
+            - iOS: MyChess-ios-unsigned.zip must be signed before installing on an iPhone (ios/build_ios.sh device); MyChess-ios-simulator.zip runs in the Xcode simulator
+            - Linux: MyChess-linux-x86_64.tar.gz
+          files: dist/*

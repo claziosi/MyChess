@@ -2,3 +2,5 @@
 /ios/build
 *.apk
 .DS_Store
+/build-apple
+/dist
