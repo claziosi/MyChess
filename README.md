@@ -14,8 +14,10 @@ Android, iOS, Windows, macOS (et Linux).
   avec figurines), aux boutons début / précédent / lecture / suivant / fin et à
   une rangée d'icônes (annuler, abandonner, tourner, PGN, analyser). Sur mobile,
   les onglets passent en bas de l'écran.
-- **Réglages** : trois jeux de pièces (Classiques, Modernes, Staunton) et deux
-  échiquiers (noyer, érable clair).
+- **Réglages** : trois jeux de pièces (Classiques, Modernes, Staunton), deux
+  échiquiers (noyer, érable clair) et la résolution de rendu. Par défaut l'app
+  dessine à la résolution optimale de l'écran (un point = un pixel réel, net sur
+  Retina et écrans haute densité) ; des résolutions plus basses sont proposées.
 - Toutes les règles : coups légaux, roque, prise en passant, promotion (au choix),
   échec, mat, pat, règle des 50 coups, triple répétition, matériel insuffisant.
 - 10 adversaires avec leur personnalité et leur portrait, de Léo (≈ 600 Elo) à
