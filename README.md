@@ -191,7 +191,7 @@ en passant, promotions, clouages et échecs à la découverte d'un seul coup.
 
 ## Android
 
-Le plus simple : la CI GitHub construit l'APK à chaque push (artefact
+Le plus simple : la CI (agent du VPS) construit l'APK à chaque push (artefact
 `mychess-android` de l'onglet *Actions*). Il cible Android 15 (SDK 35), sinon
 Google Play Protect bloque l'installation.
 
@@ -257,10 +257,20 @@ Pour l'App Store, il faudra aussi des icônes et passer par Xcode/Transporter.
 
 ## Intégration continue
 
-`.github/workflows/ci.yml` lance à chaque push et pull request :
-format + clippy + tests du moteur (Linux), compilation Windows et macOS, compilation
-iOS (sans signature) et construction de l'APK Android. Les exécutables et l'APK sont
-téléchargeables dans les artefacts de chaque exécution.
+`.github/workflows/ci.yml` n'utilise aucun runner hébergé par GitHub, seulement
+des agents auto-hébergés :
+
+- **agent du VPS** (`self-hosted`, `Linux`) : format + clippy + tests du moteur,
+  build Linux, build Windows (compilation croisée MinGW, `x86_64-pc-windows-gnu`)
+  et APK Android (SDK 35, NDK, cargo-quad-apk). `ci/selfhosted-linux-deps.sh`
+  installe les paquets manquants (il faut être root ou avoir `sudo` sans mot de passe) ;
+- **agent du MacBook** (`self-hosted`, `macOS`, Xcode installé) : `MyChess.app`
+  universelle pour macOS et app iOS (appareil sans signature + simulateur), via
+  `ci/apple-package.sh`.
+
+Elle tourne à chaque push sur `main` et à chaque pull request ; les fichiers sont
+dans les artefacts de l'exécution. Lancée à la main (*Actions > CI > Run workflow*)
+ou par un tag `v*`, elle publie aussi une *release* GitHub avec un fichier par plate-forme.
 
 ## Crédits
 
