@@ -330,3 +330,20 @@ fn san_disambiguation() {
     g.play_uci("a1a3").unwrap();
     assert_eq!(g.san_history(), &["R1a3"]);
 }
+
+#[test]
+fn pgn_export_and_history() {
+    let mut g = Game::new();
+    for m in ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5"] {
+        g.play_uci(m).unwrap();
+    }
+    assert_eq!(g.ply_count(), 5);
+    assert_eq!(*g.position_at(0), Position::start());
+    assert!(g
+        .position_at(2)
+        .piece_at(Square::parse("e5").unwrap())
+        .is_some());
+    let pgn = g.to_pgn(&[("White", "Moi".to_string())], "*");
+    assert!(pgn.contains("[White \"Moi\"]"));
+    assert!(pgn.contains("1. e4 e5 2. Nf3 Nc6 3. Bb5 *"), "{pgn}");
+}
