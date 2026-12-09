@@ -9,6 +9,9 @@ cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 BUILD="${GITHUB_RUN_NUMBER:-1}"
 mkdir -p dist build-apple
+# Stockfish's network: stored once in each app bundle (not in the binary).
+NET=$(tools/fetch-stockfish-net.sh)
+export MACOSX_DEPLOYMENT_TARGET=11.0 IPHONEOS_DEPLOYMENT_TARGET=13.0
 
 case "${1:-}" in
   macos)
@@ -18,6 +21,8 @@ case "${1:-}" in
     rm -rf "$APP"
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
     cp assets/icon/icon.icns "$APP/Contents/Resources/AppIcon.icns"
+    cp "$NET" "$APP/Contents/Resources/"
+    cp COPYING LICENCES.md "$APP/Contents/Resources/"
     lipo -create -output "$APP/Contents/MacOS/mychess" \
       target/aarch64-apple-darwin/release/mychess \
       target/x86_64-apple-darwin/release/mychess
@@ -54,6 +59,7 @@ PLIST
       cp "target/$TARGET/release/mychess" "$APP/"
       cp ios/Info.plist "$APP/"
       cp ios/AppIcon*.png "$APP/"
+      cp "$NET" COPYING LICENCES.md "$APP/"
       /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $BUILD" "$APP/Info.plist"
     done
     codesign --force --sign - build-apple/aarch64-apple-ios-sim/MyChess.app

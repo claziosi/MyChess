@@ -1,0 +1,14 @@
+[package]
+name = "stockfish-embedded"
+version = "19.0.0"
+edition = "2021"
+description = "Stockfish 19 compiled into MyChess and driven over in-memory UCI"
+# Stockfish is GPLv3: any MyChess build that includes this crate is GPLv3.
+license = "GPL-3.0-only"
+build = "build.rs"
+links = "stockfish"
+
+[dependencies]
+
+[build-dependencies]
+cc = "1"

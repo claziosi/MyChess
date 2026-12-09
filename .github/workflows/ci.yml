@@ -39,6 +39,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - name: Stockfish network (cached on the agent)
+        run: tools/fetch-stockfish-net.sh
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test -p chess-engine --release
@@ -54,6 +56,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-gnu
+      - name: Stockfish network (cached on the agent)
+        run: tools/fetch-stockfish-net.sh
       - name: Linux
         run: cargo build --release
       - name: Windows (MinGW cross-compilation)
@@ -64,11 +68,13 @@ jobs:
           rm -rf pkg && mkdir -p pkg/MyChess
           cp target/release/mychess pkg/MyChess/
           cp assets/icon/png/icon-256.png pkg/MyChess/mychess.png
+          cp COPYING LICENCES.md pkg/MyChess/
           printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=MyChess' \
             'Comment=Jeu d’échecs' 'Exec=mychess' 'Icon=mychess' \
             'Categories=Game;BoardGame;' > pkg/MyChess/mychess.desktop
           tar -czf dist/MyChess-linux-x86_64.tar.gz -C pkg MyChess
           (cd target/x86_64-pc-windows-gnu/release && zip -9 "$GITHUB_WORKSPACE/dist/MyChess-windows-x86_64.zip" mychess.exe)
+          zip -9 dist/MyChess-windows-x86_64.zip COPYING LICENCES.md
       - uses: actions/upload-artifact@v4
         with:
           name: mychess-linux
@@ -105,6 +111,9 @@ jobs:
           echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
       - run: cargo install --locked --git https://github.com/not-fl3/cargo-quad-apk
+      # The network goes into the APK assets (stockfish/nets), once for all ABIs.
+      - name: Stockfish network (cached on the agent)
+        run: tools/fetch-stockfish-net.sh
       - run: cargo quad-apk build --release
       - name: Check target SDK
         run: |
@@ -112,6 +121,7 @@ jobs:
           aapt dump badging "$APK" | grep -iE "sdkVersion|package:"
           aapt dump xmltree "$APK" AndroidManifest.xml | grep -A10 "E: activity" | grep -q "exported" || { echo "activity is not exported"; exit 1; }
           apksigner verify --verbose "$APK" | head -5
+          unzip -l "$APK" | grep -q "assets/nn-.*\.nnue" || { echo "Stockfish network missing from the APK"; exit 1; }
           mkdir -p dist && cp "$APK" dist/MyChess-android.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -168,6 +178,7 @@ jobs:
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
           body: |
             Builds for every platform, made on the self-hosted agents.
+            Stockfish 19 is built in (no executable to install), so these builds are distributed under the GPL v3: see COPYING and LICENCES.md; the source code is this repository at this release's commit.
             - Windows: MyChess-windows-x86_64.zip (unzip, run mychess.exe)
             - macOS: MyChess-macos-universal.zip (Apple Silicon + Intel; first launch: right-click > Open)
             - Android: MyChess-android.apk
