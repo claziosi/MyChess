@@ -156,7 +156,8 @@ mod embedded {
             let mut buf = vec![0u8; len];
             let mut done = 0;
             while done < len {
-                let n = ndk_sys::AAsset_read(asset, buf[done..].as_mut_ptr() as _, len - done);
+                let chunk = (len - done).min(1 << 20);
+                let n = ndk_sys::AAsset_read(asset, buf[done..].as_mut_ptr() as _, chunk as _);
                 if n <= 0 {
                     break;
                 }
