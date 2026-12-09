@@ -127,7 +127,7 @@ mod embedded {
 
     #[cfg(target_os = "android")]
     fn read_net() -> Option<Vec<u8>> {
-        use miniquad::native::android::{attach_jni_env, ndk_sys, ACTIVITY};
+        use macroquad::miniquad::native::android::{attach_jni_env, ndk_sys, ACTIVITY};
         // SAFETY: JNI calls on the app's activity, as miniquad does for its
         // own assets; the buffer is sized from the asset length.
         unsafe {
@@ -156,7 +156,8 @@ mod embedded {
             let mut buf = vec![0u8; len];
             let mut done = 0;
             while done < len {
-                let n = ndk_sys::AAsset_read(asset, buf[done..].as_mut_ptr() as _, len - done);
+                let chunk = (len - done).min(1 << 20);
+                let n = ndk_sys::AAsset_read(asset, buf[done..].as_mut_ptr() as _, chunk as _);
                 if n <= 0 {
                     break;
                 }
