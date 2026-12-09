@@ -5,6 +5,12 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/icon/icon.ico");
     println!("cargo:rerun-if-changed=build.rs");
     let target = env::var("TARGET").unwrap_or_default();
+    // armv7 Android: Rust's compiler_builtins exports __aeabi_mem* with a
+    // LIBC_N version that lld rejects under --no-undefined-version once the
+    // C++ runtime (Stockfish) pulls them in.
+    if target == "armv7-linux-androideabi" {
+        println!("cargo:rustc-link-arg=--undefined-version");
+    }
     if !target.contains("windows") {
         return;
     }
