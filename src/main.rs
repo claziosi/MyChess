@@ -3281,7 +3281,22 @@ fn window_conf() -> Conf {
             4
         },
         window_resizable: true,
+        icon: Some(window_icon()),
         ..Default::default()
+    }
+}
+
+/// The app icon for the window and the taskbar (tools/icon.py).
+fn window_icon() -> miniquad::conf::Icon {
+    fn rgba<const N: usize>(png: &[u8]) -> [u8; N] {
+        let img = Image::from_file_with_format(png, Some(ImageFormat::Png))
+            .expect("embedded icon is a valid PNG");
+        img.bytes.try_into().expect("icon size")
+    }
+    miniquad::conf::Icon {
+        small: rgba(include_bytes!("../assets/icon/png/icon-16.png")),
+        medium: rgba(include_bytes!("../assets/icon/png/icon-32.png")),
+        big: rgba(include_bytes!("../assets/icon/png/icon-64.png")),
     }
 }
 
