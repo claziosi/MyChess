@@ -17,7 +17,7 @@ on:
       platforms:
         description: Plates-formes à construire
         type: choice
-        options: [toutes, macos]
+        options: [toutes, macos, windows]
         default: toutes
 
 env:
@@ -30,7 +30,7 @@ concurrency:
 jobs:
   test:
     name: Tests du moteur
-    if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'macos'
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'toutes'
     runs-on: [self-hosted, Linux]
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +47,7 @@ jobs:
 
   linux-windows:
     name: Build Linux + Windows
+    # A Windows-only run skips the Linux build.
     if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'macos'
     runs-on: [self-hosted, Linux]
     steps:
@@ -59,10 +60,12 @@ jobs:
       - name: Stockfish network (cached on the agent)
         run: tools/fetch-stockfish-net.sh
       - name: Linux
+        if: inputs.platforms != 'windows'
         run: cargo build --release
       - name: Windows (MinGW cross-compilation)
         run: cargo build --release --target x86_64-pc-windows-gnu
-      - name: Package
+      - name: Package Linux
+        if: inputs.platforms != 'windows'
         run: |
           mkdir -p dist
           rm -rf pkg && mkdir -p pkg/MyChess
@@ -73,9 +76,14 @@ jobs:
             'Comment=Jeu d’échecs' 'Exec=mychess' 'Icon=mychess' \
             'Categories=Game;BoardGame;' > pkg/MyChess/mychess.desktop
           tar -czf dist/MyChess-linux-x86_64.tar.gz -C pkg MyChess
+      - name: Package Windows
+        run: |
+          mkdir -p dist
+          rm -f dist/MyChess-windows-x86_64.zip
           (cd target/x86_64-pc-windows-gnu/release && zip -9 "$GITHUB_WORKSPACE/dist/MyChess-windows-x86_64.zip" mychess.exe)
           zip -9 dist/MyChess-windows-x86_64.zip COPYING LICENCES.md
       - uses: actions/upload-artifact@v4
+        if: inputs.platforms != 'windows'
         with:
           name: mychess-linux
           path: dist/MyChess-linux-x86_64.tar.gz
@@ -86,7 +94,7 @@ jobs:
 
   android:
     name: Build APK Android
-    if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'macos'
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'toutes'
     runs-on: [self-hosted, Linux]
     env:
       NDK_VERSION: 27.2.12479018
@@ -130,6 +138,7 @@ jobs:
 
   apple:
     name: Build macOS + iOS
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'windows'
     runs-on: [self-hosted, macOS]
     steps:
       - uses: actions/checkout@v4
@@ -155,7 +164,7 @@ jobs:
 
   release:
     name: Publier la version
-    # always(): a macOS-only run skips the other build jobs; publish anyway
+    # always(): a macOS-only (or Windows-only) run skips the other build jobs; publish anyway
     # as long as nothing failed.
     if: >-
       always() && !failure() && !cancelled() &&
