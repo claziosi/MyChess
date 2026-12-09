@@ -19,6 +19,13 @@ Android, iOS, Windows, macOS (et Linux).
   cadence personnalisée (temps initial + incrément par coup).
 - Moteur multi-thread (Lazy SMP), nombre de threads réglable, vitesse de calcul
   (positions/s), threads et profondeur affichés discrètement.
+- **Analyse de partie** (inspirée de la « Game Review » de chess.com) : MyChess ou
+  Stockfish analyse toute la partie, chaque joueur reçoit une note sur 100
+  (100 = partie parfaite), chaque coup est classé (brillant, meilleur coup,
+  excellent, bon, théorie, imprécision, erreur, occasion manquée, gaffe) avec une
+  explication des erreurs et une flèche vers le meilleur coup.
+- **Stockfish 19 intégré** à l'application sur toutes les plateformes : rien à
+  installer.
 - Revue de la partie coup par coup, sauvegarde PGN de la partie et de toute la série.
 - Mode 2 joueurs sur le même appareil, choix de la couleur, annulation de coup,
   rotation du plateau, historique des coups en notation algébrique.
@@ -94,16 +101,19 @@ application `.app` double-cliquable, le plus simple est
 de parties, de vos pièces pour la première partie (elles alternent ensuite) et
 du nombre de threads de calcul.
 
-**Stockfish** (ordinateur uniquement) est un logiciel libre sous licence GPL :
-MyChess ne l'inclut pas, il se lance comme un programme séparé.
-Téléchargez-le sur [stockfishchess.org](https://stockfishchess.org/download/),
-puis au choix :
+**Stockfish 19** est compilé dans MyChess (dossier `stockfish/`) : il n'y a
+aucun programme à télécharger ni à placer à côté de l'application, sur
+ordinateur comme sur mobile. Stockfish est sous licence GPL v3 : les versions
+de MyChess qui l'intègrent sont distribuées sous GPL v3 (voir
+[LICENCES.md](LICENCES.md)). `cargo build --release --no-default-features`
+construit MyChess sans Stockfish ; sur ordinateur, cette version peut encore
+utiliser un exécutable Stockfish placé à côté de l'app ou indiqué dans
+`MYCHESS_STOCKFISH`.
 
-- placez l'exécutable (`stockfish.exe`, ou tout fichier dont le nom commence par
-  `stockfish`) à côté de MyChess, ou dans un sous-dossier `stockfish` ;
-- ou indiquez son chemin dans la variable d'environnement `MYCHESS_STOCKFISH` ;
-- sous Linux et macOS, `apt install stockfish` ou `brew install stockfish` suffit
-  (il est cherché dans le `PATH`).
+Le réseau NNUE de Stockfish (≈ 100 Mo) n'est pas dans git :
+`tools/fetch-stockfish-net.sh` (ou le premier `cargo build`) le télécharge une
+fois. Il est compilé dans l'exécutable sous Linux et Windows, et rangé une seule
+fois dans le bundle macOS/iOS et dans les assets de l'APK Android.
 
 Dans « Face à lui », choisissez **MyChess (notre moteur)** pour un match moteur
 contre moteur : MyChess joue à pleine puissance avec les threads choisis, les
@@ -117,6 +127,27 @@ jusqu'à la pleine puissance (tous les threads choisis).
 
 Les parties sont enregistrées en PGN dans `Documents/MyChess` : un fichier par
 partie et un fichier avec toute la série.
+
+## Analyse de partie
+
+![Analyse](docs/review.png)
+
+À la fin d'une partie (bouton **Analyser** de la carte de fin, ou **Analyser la
+partie** dans le panneau), choisissez le moteur d'analyse (**MyChess** ou
+**Stockfish 19**) et la profondeur (rapide, normale, approfondie). Chaque
+position est analysée en arrière-plan, puis :
+
+- chaque joueur reçoit une **note de précision sur 100** : chaque coup est jugé
+  sur la chance de gain qu'il laisse échapper par rapport au meilleur coup
+  (méthode des sites d'échecs en ligne), une gaffe pesant plus qu'une moyenne ;
+- chaque coup reçoit une **classe** (Brillant, Meilleur coup, Excellent, Bon
+  coup, Théorie, Imprécision, Erreur, Occasion manquée, Gaffe), affichée sur
+  l'échiquier, avec le décompte par joueur ;
+- les erreurs sont **expliquées** (pièce laissée en prise, mat manqué ou
+  permis, matériel à gagner, réponse de l'adversaire) et le **meilleur coup**
+  est indiqué par une flèche verte ;
+- la courbe d'évaluation permet d'aller directement à un moment de la partie,
+  et « Erreur suivante » saute d'une erreur à l'autre.
 
 ## Entraînement NNUE (sur ordinateur)
 

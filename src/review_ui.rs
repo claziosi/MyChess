@@ -1,0 +1,1113 @@
+//! Game review screen, in the spirit of chess.com's "Game Review": the
+//! player picks the analysing engine (MyChess or Stockfish) and a depth, the
+//! whole game is analysed in the background, then each player gets a score
+//! out of 100 and every move a class, with explanations of the errors and
+//! the better moves (shown with an arrow on the board).
+
+use super::*;
+use chess_engine::review::{self, Eval, MoveClass, PosEval, Review};
+use chess_engine::{Limits, Position};
+use std::sync::atomic::AtomicUsize;
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Analyser {
+    MyChess,
+    Stockfish,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Depth {
+    Quick,
+    Normal,
+    Deep,
+}
+
+impl Depth {
+    const ALL: [Depth; 3] = [Depth::Quick, Depth::Normal, Depth::Deep];
+
+    fn millis(self) -> u64 {
+        match self {
+            Depth::Quick => 250,
+            Depth::Normal => 700,
+            Depth::Deep => 1800,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Depth::Quick => "Rapide",
+            Depth::Normal => "Normale",
+            Depth::Deep => "Approfondie",
+        }
+    }
+}
+
+type JobResult = Result<Vec<PosEval>, String>;
+
+pub struct Job {
+    rx: Receiver<JobResult>,
+    done: Arc<AtomicUsize>,
+    total: usize,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+pub enum Phase {
+    Setup,
+    Running(Job),
+    Done(Box<Review>),
+    Failed(String),
+}
+
+pub struct ReviewState {
+    analyser: Analyser,
+    depth: Depth,
+    phase: Phase,
+    /// "Stockfish 19 · approfondie".
+    engine_label: String,
+    names: [String; 2],
+}
+
+/// Colour of a move class (chess.com-like palette).
+pub fn class_color(c: MoveClass) -> Color {
+    match c {
+        MoveClass::Brilliant => Color::new(0.11, 0.73, 0.67, 1.0),
+        MoveClass::Best => Color::new(0.47, 0.71, 0.24, 1.0),
+        MoveClass::Excellent => Color::new(0.40, 0.66, 0.30, 1.0),
+        MoveClass::Good => Color::new(0.55, 0.64, 0.45, 1.0),
+        MoveClass::Book => Color::new(0.66, 0.53, 0.40, 1.0),
+        MoveClass::Forced => Color::new(0.55, 0.55, 0.55, 1.0),
+        MoveClass::Inaccuracy => Color::new(0.94, 0.76, 0.22, 1.0),
+        MoveClass::Mistake => Color::new(0.91, 0.54, 0.20, 1.0),
+        MoveClass::Miss => Color::new(0.86, 0.38, 0.38, 1.0),
+        MoveClass::Blunder => Color::new(0.82, 0.22, 0.19, 1.0),
+    }
+}
+
+/// Glyph drawn inside a class badge (plain characters the fonts have).
+fn class_glyph(c: MoveClass) -> &'static str {
+    match c {
+        MoveClass::Brilliant => "!!",
+        MoveClass::Best => "",
+        MoveClass::Excellent => "!",
+        MoveClass::Good => "",
+        MoveClass::Book => "T",
+        MoveClass::Forced => "=",
+        MoveClass::Inaccuracy => "?!",
+        MoveClass::Mistake => "?",
+        MoveClass::Miss => "×",
+        MoveClass::Blunder => "??",
+    }
+}
+
+/// A round badge for a move class: a star for the best move, a tick for a
+/// good move, otherwise the annotation symbol.
+fn badge(center: Vec2, radius: f32, c: MoveClass, gfx: &Gfx) {
+    draw_circle(
+        center.x + radius * 0.08,
+        center.y + radius * 0.12,
+        radius,
+        Color::new(0.0, 0.0, 0.0, 0.35),
+    );
+    draw_circle(center.x, center.y, radius, class_color(c));
+    draw_circle_lines(
+        center.x,
+        center.y,
+        radius,
+        1.2,
+        Color::new(1.0, 1.0, 1.0, 0.55),
+    );
+    let white = Color::new(1.0, 1.0, 1.0, 0.97);
+    match c {
+        MoveClass::Best => {
+            // Five-pointed star.
+            let r_out = radius * 0.62;
+            let r_in = r_out * 0.42;
+            let pt = |k: usize, r: f32| {
+                let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+                center + vec2(a.cos(), a.sin()) * r
+            };
+            for k in 0..5 {
+                let tip = pt(2 * k, r_out);
+                let l = pt(2 * k + 9, r_in);
+                let r = pt(2 * k + 1, r_in);
+                draw_triangle(tip, l, r, white);
+                draw_triangle(center, l, r, white);
+            }
+        }
+        MoveClass::Good => {
+            let t = (radius * 0.2).max(1.5);
+            let a = center + vec2(-0.45, 0.02) * radius;
+            let b = center + vec2(-0.12, 0.35) * radius;
+            let d = center + vec2(0.48, -0.35) * radius;
+            draw_line(a.x, a.y, b.x, b.y, t, white);
+            draw_line(b.x, b.y, d.x, d.y, t, white);
+        }
+        _ => {
+            let g = class_glyph(c);
+            let size = (radius * if g.len() > 1 { 1.05 } else { 1.3 }).round();
+            text_in(
+                g,
+                Rect::new(
+                    center.x - radius,
+                    center.y - radius,
+                    radius * 2.0,
+                    radius * 2.0,
+                ),
+                &gfx.fonts.bold,
+                size,
+                white,
+                true,
+            );
+        }
+    }
+}
+
+/// An arrow between two points (best move suggestion).
+fn arrow(from: Vec2, to: Vec2, width: f32, color: Color) {
+    let d = to - from;
+    let len = d.length();
+    if len < 1.0 {
+        return;
+    }
+    let dir = d / len;
+    let n = vec2(-dir.y, dir.x);
+    let head = width * 2.4;
+    let base = to - dir * head;
+    let a = from + n * width / 2.0;
+    let b = from - n * width / 2.0;
+    let c = base + n * width / 2.0;
+    let e = base - n * width / 2.0;
+    draw_triangle(a, b, c, color);
+    draw_triangle(b, c, e, color);
+    draw_triangle(to, base + n * head * 0.62, base - n * head * 0.62, color);
+}
+
+fn to_review_eval(s: Score) -> Eval {
+    match s {
+        Score::Cp(c) => Eval::Cp(c),
+        Score::Mate(m) => Eval::Mate(m),
+    }
+}
+
+/// Replays a UCI move list from `pos`, stopping at the first bad move.
+fn parse_line(pos: &Position, line: &[String]) -> Vec<Move> {
+    let mut p = *pos;
+    let mut out = Vec::new();
+    for s in line {
+        match p.parse_uci(s) {
+            Some(m) if p.legal_moves().contains(&m) => {
+                out.push(m);
+                p = p.make_move(m);
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+impl App {
+    fn review_names(&self) -> [String; 2] {
+        [
+            self.player_label(Side::White).0,
+            self.player_label(Side::Black).0,
+        ]
+    }
+
+    /// The review can be offered (a finished game, or a game between two
+    /// people, with some moves).
+    pub fn can_review(&self) -> bool {
+        self.game.ply_count() >= 2
+            && (self.is_over() || self.mode == Mode::TwoPlayers)
+            && self.ai.is_none()
+    }
+
+    pub fn open_review(&mut self) {
+        if !self.can_review() {
+            return;
+        }
+        let analyser = if self.stockfish_source.is_some() {
+            Analyser::Stockfish
+        } else {
+            Analyser::MyChess
+        };
+        self.review = Some(ReviewState {
+            analyser,
+            depth: Depth::Normal,
+            phase: Phase::Setup,
+            engine_label: String::new(),
+            names: self.review_names(),
+        });
+        self.result_dismissed = true;
+        self.reset_selection();
+    }
+
+    pub fn close_review(&mut self) {
+        self.review = None;
+    }
+
+    pub fn review_open(&self) -> bool {
+        self.review.is_some()
+    }
+
+    /// The analysis is finished and shown in the panel.
+    pub fn review_ready(&self) -> bool {
+        matches!(self.review.as_ref().map(|r| &r.phase), Some(Phase::Done(_)))
+    }
+
+    fn start_review(&mut self) {
+        let net = self.engine_net();
+        let Some(st) = self.review.as_mut() else {
+            return;
+        };
+        let moves = self.game.moves().to_vec();
+        let positions: Vec<Position> = (0..=moves.len())
+            .map(|i| *self.game.position_at(i))
+            .collect();
+        let total = positions.len();
+        let done = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let ms = st.depth.millis();
+        let threads = self.threads;
+        st.engine_label = match st.analyser {
+            Analyser::MyChess => format!("MyChess · {}", st.depth.label().to_lowercase()),
+            Analyser::Stockfish => format!("Stockfish · {}", st.depth.label().to_lowercase()),
+        };
+        let (d, s) = (done.clone(), stop.clone());
+        match st.analyser {
+            Analyser::MyChess => {
+                std::thread::spawn(move || {
+                    let mut searcher = Searcher::new(64);
+                    searcher.set_threads(threads);
+                    searcher.set_network(net);
+                    searcher.set_stop_flag(s.clone());
+                    let mut out = Vec::new();
+                    for (i, pos) in positions.iter().enumerate() {
+                        if s.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let hist: Vec<u64> = positions[..i].iter().map(|p| p.hash()).collect();
+                        let limits = Limits::movetime(Duration::from_millis(ms));
+                        out.push(review::mychess_eval(
+                            &mut searcher,
+                            pos,
+                            &hist,
+                            limits,
+                            |_| {},
+                        ));
+                        d.store(i + 1, Ordering::Relaxed);
+                    }
+                    let _ = tx.send(Ok(out));
+                });
+            }
+            Analyser::Stockfish => {
+                let Some(source) = self.stockfish_source.clone() else {
+                    st.phase = Phase::Failed("Stockfish n'est pas disponible.".into());
+                    return;
+                };
+                let engine = self.stockfish.clone();
+                // The next game against Stockfish sets its options again.
+                self.stockfish_new_game.store(true, Ordering::Relaxed);
+                std::thread::spawn(move || {
+                    let mut guard = engine.lock().unwrap();
+                    if guard.is_none() {
+                        match UciEngine::start(&source) {
+                            Ok(e) => *guard = Some(e),
+                            Err(e) => {
+                                let _ = tx.send(Err(format!("Stockfish n'a pas démarré : {e}")));
+                                return;
+                            }
+                        }
+                    }
+                    let e = guard.as_mut().unwrap();
+                    e.configure(SfStrength::Full, threads, 128);
+                    e.new_game();
+                    let mut out = Vec::new();
+                    for (i, pos) in positions.iter().enumerate() {
+                        if s.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let pe = review::terminal_eval(pos).unwrap_or_else(|| {
+                            let a = e.analyse(&moves[..i], &format!("movetime {ms}"), &s);
+                            let pv = parse_line(pos, &a.pv);
+                            let best = a
+                                .best
+                                .as_deref()
+                                .and_then(|b| pos.parse_uci(b))
+                                .or(pv.first().copied());
+                            PosEval {
+                                eval: a.score.map_or(Eval::Cp(0), to_review_eval),
+                                best,
+                                pv,
+                            }
+                        });
+                        out.push(pe);
+                        d.store(i + 1, Ordering::Relaxed);
+                    }
+                    let _ = tx.send(Ok(out));
+                });
+            }
+        }
+        st.phase = Phase::Running(Job {
+            rx,
+            done,
+            total,
+            stop,
+        });
+    }
+
+    /// Collects the finished analysis (called every frame).
+    pub fn update_review(&mut self) {
+        let Some(st) = self.review.as_mut() else {
+            return;
+        };
+        let Phase::Running(job) = &st.phase else {
+            return;
+        };
+        let res = match job.rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("L'analyse s'est interrompue.".into()),
+        };
+        match res {
+            Ok(evals) => {
+                let start = *self.game.position_at(0);
+                let moves = self.game.moves().to_vec();
+                let book = |i: usize| {
+                    i < 30
+                        && chess_engine::book::book_moves(self.game.position_at(i))
+                            .iter()
+                            .any(|(m, _)| *m == moves[i])
+                };
+                let r = review::review(&start, &moves, &evals, book);
+                st.phase = Phase::Done(Box::new(r));
+                self.set_view(1);
+            }
+            Err(e) => st.phase = Phase::Failed(e),
+        }
+    }
+
+    /// The move shown (index in the game), when the review is ready.
+    fn reviewed_move(&self) -> Option<&review::MoveReview> {
+        let Some(Phase::Done(r)) = self.review.as_ref().map(|s| &s.phase) else {
+            return None;
+        };
+        let ply = self.view.unwrap_or(self.game.ply_count());
+        ply.checked_sub(1).and_then(|i| r.moves.get(i))
+    }
+
+    /// Badge on the moved piece and an arrow for the better move.
+    pub fn draw_review_marks(&self, l: &Layout, gfx: &Gfx) {
+        let Some(mr) = self.reviewed_move() else {
+            return;
+        };
+        let centre = |sq: Square| self.square_origin(l, sq) + vec2(l.sq, l.sq) * 0.5;
+        if let (Some(best), true) = (mr.best, mr.best != Some(mr.played)) {
+            if mr.class != MoveClass::Book {
+                arrow(
+                    centre(best.from),
+                    centre(best.to),
+                    l.sq * 0.16,
+                    Color::new(0.47, 0.71, 0.24, 0.78),
+                );
+            }
+        }
+        let o = self.square_origin(l, mr.played.to);
+        let r = l.sq * 0.19;
+        badge(
+            vec2(o.x + l.sq - r * 0.75, o.y + r * 0.75),
+            r,
+            mr.class,
+            gfx,
+        );
+    }
+
+    /// Setup card, progress card or error card over the board. Returns true
+    /// if it took the click.
+    pub fn draw_review_overlay(&mut self, l: &Layout, gfx: &Gfx) -> bool {
+        let sf_ok = self.stockfish_source.is_some();
+        let Some(st) = self.review.as_mut() else {
+            return false;
+        };
+        if matches!(st.phase, Phase::Done(_)) {
+            return false;
+        }
+        let u = l.unit;
+        let area = l.play_area();
+        draw_rectangle(
+            area.x,
+            area.y,
+            area.w,
+            area.h,
+            Color::new(0.0, 0.0, 0.0, 0.45),
+        );
+        let w = (area.w * 0.9).min(u * 26.0);
+        let h = match st.phase {
+            Phase::Setup => u * 17.5,
+            _ => u * 10.5,
+        };
+        let card = Rect::new(
+            area.x + (area.w - w) / 2.0,
+            area.y + (area.h - h) / 2.0,
+            w,
+            h,
+        );
+        soft_shadow(card, u, u * 1.5, vec2(0.0, u * 0.5), 0.6);
+        rounded_rect(card, u * 0.8, Color::new(0.12, 0.09, 0.07, 0.97));
+        rounded_outline(card, u * 0.8, 1.0, BRASS_SOFT);
+        let pad = u * 1.0;
+        let inner = Rect::new(
+            card.x + pad,
+            card.y + pad,
+            card.w - 2.0 * pad,
+            card.h - 2.0 * pad,
+        );
+        let title = "Analyse de la partie";
+        let tsize = fit_size(title, &gfx.fonts.title, u * 1.6, inner.w);
+        text_in(
+            title,
+            Rect::new(inner.x, inner.y, inner.w, u * 2.0),
+            &gfx.fonts.title,
+            tsize,
+            BRASS,
+            true,
+        );
+        let mut close = false;
+        let mut start = false;
+        match &st.phase {
+            Phase::Setup => {
+                let mut y = inner.y + u * 2.8;
+                text(
+                    "Moteur d'analyse",
+                    inner.x,
+                    y,
+                    &gfx.fonts.bold,
+                    u * 0.95,
+                    IVORY,
+                );
+                y += u * 0.6;
+                let cw = (inner.w - u * 0.6) / 2.0;
+                let sf_label = if sf_ok {
+                    "Stockfish 19"
+                } else {
+                    "Stockfish (absent)"
+                };
+                for (k, (label, a)) in [
+                    ("MyChess", Analyser::MyChess),
+                    (sf_label, Analyser::Stockfish),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let r = Rect::new(inner.x + k as f32 * (cw + u * 0.6), y, cw, u * 2.0);
+                    if chip(r, label, &gfx.fonts.bold, u * 0.95, st.analyser == a)
+                        && (a == Analyser::MyChess || sf_ok)
+                    {
+                        st.analyser = a;
+                    }
+                }
+                y += u * 3.0;
+                let hint = match st.analyser {
+                    Analyser::MyChess => "Notre moteur à pleine puissance.",
+                    Analyser::Stockfish => "Le moteur le plus fort, intégré à l'application.",
+                };
+                let hs = fit_size(hint, &gfx.fonts.regular, u * 0.85, inner.w);
+                text(hint, inner.x, y, &gfx.fonts.regular, hs, MUTED);
+                y += u * 1.4;
+                text("Profondeur", inner.x, y, &gfx.fonts.bold, u * 0.95, IVORY);
+                y += u * 0.6;
+                let cw3 = (inner.w - u * 1.2) / 3.0;
+                for (k, d) in Depth::ALL.into_iter().enumerate() {
+                    let r = Rect::new(inner.x + k as f32 * (cw3 + u * 0.6), y, cw3, u * 2.0);
+                    if chip(r, d.label(), &gfx.fonts.bold, u * 0.95, st.depth == d) {
+                        st.depth = d;
+                    }
+                }
+                y += u * 3.0;
+                let secs = (self.game.ply_count() + 1) as f64 * st.depth.millis() as f64 / 1000.0;
+                let est = if secs < 60.0 {
+                    format!("Durée estimée : {} s", secs.ceil())
+                } else {
+                    format!(
+                        "Durée estimée : {} min {:02} s",
+                        (secs / 60.0) as u32,
+                        secs as u32 % 60
+                    )
+                };
+                text(&est, inner.x, y, &gfx.fonts.regular, u * 0.85, MUTED);
+                let by = card.y + card.h - pad - u * 2.3;
+                let bw = (inner.w - u * 0.6) / 2.0;
+                if button(
+                    Rect::new(inner.x, by, bw, u * 2.3),
+                    "Annuler",
+                    &gfx.fonts.regular,
+                    u * 0.95,
+                    false,
+                ) {
+                    close = true;
+                }
+                if button(
+                    Rect::new(inner.x + bw + u * 0.6, by, bw, u * 2.3),
+                    "Lancer l'analyse",
+                    &gfx.fonts.bold,
+                    u * 0.95,
+                    true,
+                ) {
+                    start = true;
+                }
+            }
+            Phase::Running(job) => {
+                let done = job.done.load(Ordering::Relaxed);
+                let line = format!(
+                    "{} · position {} sur {}",
+                    st.engine_label,
+                    done.min(job.total),
+                    job.total
+                );
+                let size = fit_size(&line, &gfx.fonts.regular, u * 0.9, inner.w);
+                text_in(
+                    &line,
+                    Rect::new(inner.x, inner.y + u * 2.4, inner.w, u * 1.4),
+                    &gfx.fonts.regular,
+                    size,
+                    IVORY,
+                    true,
+                );
+                let bar = Rect::new(inner.x, inner.y + u * 4.2, inner.w, u * 0.7);
+                rounded_rect(bar, bar.h / 2.0, Color::new(1.0, 1.0, 1.0, 0.08));
+                let f = done as f32 / job.total.max(1) as f32;
+                if f > 0.0 {
+                    rounded_rect(
+                        Rect::new(bar.x, bar.y, (bar.w * f).max(bar.h), bar.h),
+                        bar.h / 2.0,
+                        BRASS,
+                    );
+                }
+                let by = card.y + card.h - pad - u * 2.3;
+                let bw = inner.w * 0.5;
+                if button(
+                    Rect::new(inner.x + (inner.w - bw) / 2.0, by, bw, u * 2.3),
+                    "Annuler",
+                    &gfx.fonts.regular,
+                    u * 0.95,
+                    false,
+                ) {
+                    close = true;
+                }
+            }
+            Phase::Failed(msg) => {
+                let lines = wrap(msg, &gfx.fonts.regular, u * 0.9, inner.w);
+                for (k, line) in lines.iter().enumerate().take(3) {
+                    text_in(
+                        line,
+                        Rect::new(
+                            inner.x,
+                            inner.y + u * (2.4 + 1.3 * k as f32),
+                            inner.w,
+                            u * 1.3,
+                        ),
+                        &gfx.fonts.regular,
+                        u * 0.9,
+                        IVORY,
+                        true,
+                    );
+                }
+                let by = card.y + card.h - pad - u * 2.3;
+                let bw = inner.w * 0.5;
+                if button(
+                    Rect::new(inner.x + (inner.w - bw) / 2.0, by, bw, u * 2.3),
+                    "Fermer",
+                    &gfx.fonts.regular,
+                    u * 0.95,
+                    false,
+                ) {
+                    close = true;
+                }
+            }
+            Phase::Done(_) => {}
+        }
+        if close {
+            self.close_review();
+            return true;
+        }
+        if start {
+            self.start_review();
+            return true;
+        }
+        is_mouse_button_released(MouseButton::Left)
+    }
+
+    /// Jumps to the next (or previous) error of either player.
+    fn jump_to_error(&mut self, forward: bool) {
+        let Some(Phase::Done(r)) = self.review.as_ref().map(|s| &s.phase) else {
+            return;
+        };
+        let cur = self.view.unwrap_or(self.game.ply_count());
+        let errs: Vec<usize> = r
+            .moves
+            .iter()
+            .filter(|m| m.class.is_error())
+            .map(|m| m.ply + 1)
+            .collect();
+        let target = if forward {
+            errs.into_iter().find(|&p| p > cur)
+        } else {
+            errs.into_iter().rev().find(|&p| p < cur)
+        };
+        if let Some(p) = target {
+            self.set_view(p);
+        }
+    }
+
+    /// The review panel (in place of the usual panel). Returns an action for
+    /// the main loop (navigation), if any.
+    pub fn draw_review_panel(&mut self, l: &Layout, gfx: &Gfx) -> Option<Action> {
+        let st = self.review.as_ref()?;
+        let Phase::Done(r) = &st.phase else {
+            return None;
+        };
+        let r: &Review = r;
+        let cur = self.view.unwrap_or(self.game.ply_count());
+        let mr = cur.checked_sub(1).and_then(|i| r.moves.get(i));
+        let mut action = None;
+        let mut close = false;
+        let mut jump = None;
+
+        if l.portrait {
+            let u = l.unit;
+            // Top strip: both scores. Bottom strip: evaluation graph.
+            self.draw_scores(l.top_strip, u, r, &st.names, gfx);
+            if let Some(p) = draw_curve(l.bottom_strip, r, cur, u) {
+                action = Some(Action::ViewPly(p));
+            }
+            let p = l.panel;
+            let nav_h = u * 2.0;
+            let card = Rect::new(p.x, p.y, p.w, p.h - nav_h * 2.0 - u * 0.8);
+            draw_move_card(card, u, mr, self.game.ply_count(), gfx);
+            let gap = u * 0.4;
+            let y1 = p.y + p.h - nav_h * 2.0 - gap;
+            let bw = (p.w - 3.0 * gap) / 4.0;
+            for (k, (label, a)) in [
+                ("«", Action::ViewStart),
+                ("‹", Action::ViewPrev),
+                ("›", Action::ViewNext),
+                ("»", Action::ViewEnd),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if button(
+                    Rect::new(p.x + k as f32 * (bw + gap), y1, bw, nav_h),
+                    label,
+                    &gfx.fonts.bold,
+                    nav_h * 0.62,
+                    false,
+                ) {
+                    action = Some(a);
+                }
+            }
+            let y2 = y1 + nav_h + gap;
+            let bw2 = (p.w - 2.0 * gap) / 3.0;
+            if button(
+                Rect::new(p.x, y2, bw2, nav_h),
+                "Erreur préc.",
+                &gfx.fonts.regular,
+                u * 0.85,
+                false,
+            ) {
+                jump = Some(false);
+            }
+            if button(
+                Rect::new(p.x + bw2 + gap, y2, bw2, nav_h),
+                "Erreur suiv.",
+                &gfx.fonts.bold,
+                u * 0.85,
+                true,
+            ) {
+                jump = Some(true);
+            }
+            if button(
+                Rect::new(p.x + 2.0 * (bw2 + gap), y2, bw2, nav_h),
+                "Fermer",
+                &gfx.fonts.regular,
+                u * 0.85,
+                false,
+            ) {
+                close = true;
+            }
+        } else {
+            let p = l.panel;
+            // Fit the column (about 36 units) in the panel's height.
+            let u = l.unit.min(p.h / 37.0).floor().max(8.0);
+            soft_shadow(p, u, u * 1.2, vec2(0.0, u * 0.4), 0.45);
+            rounded_rect(p, u * 0.8, PANEL_BG);
+            rounded_outline(p, u * 0.8, 1.0, Color::new(0.85, 0.70, 0.42, 0.18));
+            let inner = Rect::new(p.x + u, p.y + u, p.w - 2.0 * u, p.h - 2.0 * u);
+            let tsize = (u * 1.4).round();
+            text_in(
+                "Analyse de la partie",
+                Rect::new(inner.x, inner.y, inner.w, u * 1.9),
+                &gfx.fonts.title,
+                fit_size("Analyse de la partie", &gfx.fonts.title, tsize, inner.w),
+                BRASS,
+                true,
+            );
+            text_in(
+                &st.engine_label,
+                Rect::new(inner.x, inner.y + u * 1.9, inner.w, u * 1.2),
+                &gfx.fonts.regular,
+                u * 0.8,
+                MUTED,
+                true,
+            );
+            let mut y = inner.y + u * 3.5;
+            let scores = Rect::new(inner.x, y, inner.w, u * 4.6);
+            self.draw_scores(scores, u, r, &st.names, gfx);
+            y += scores.h + u * 0.6;
+            let graph = Rect::new(inner.x, y, inner.w, u * 3.6);
+            if let Some(ply) = draw_curve(graph, r, cur, u) {
+                action = Some(Action::ViewPly(ply));
+            }
+            y += graph.h + u * 0.6;
+            // Counts per class, White | Black.
+            let rows: Vec<MoveClass> = MoveClass::ALL
+                .into_iter()
+                .filter(|c| *c != MoveClass::Forced)
+                .collect();
+            let rh = u * 1.15;
+            let col_w = inner.x + inner.w * 0.68;
+            let col_b = inner.x + inner.w * 0.88;
+            for (k, c) in rows.iter().enumerate() {
+                let ry = y + k as f32 * rh;
+                let (nw, nb) = (r.white.count(*c), r.black.count(*c));
+                let dim = nw == 0 && nb == 0;
+                badge(vec2(inner.x + rh * 0.45, ry + rh * 0.5), rh * 0.42, *c, gfx);
+                let col = if dim { MUTED } else { IVORY };
+                text(
+                    c.name(),
+                    inner.x + rh * 1.2,
+                    ry + rh * 0.72,
+                    &gfx.fonts.regular,
+                    u * 0.85,
+                    col,
+                );
+                for (n, x) in [(nw, col_w), (nb, col_b)] {
+                    let s = n.to_string();
+                    let tw = text_width(&s, &gfx.fonts.bold, u * 0.9);
+                    text(
+                        &s,
+                        x - tw / 2.0,
+                        ry + rh * 0.72,
+                        &gfx.fonts.bold,
+                        u * 0.9,
+                        if n > 0 { class_color(*c) } else { MUTED },
+                    );
+                }
+            }
+            y += rows.len() as f32 * rh + u * 0.5;
+            // Move card and buttons at the bottom.
+            let nav_h = u * PANEL_BUTTON_UNITS;
+            let gap = u * 0.4;
+            let buttons_top = inner.y + inner.h - 2.0 * nav_h - gap;
+            let card = Rect::new(inner.x, y, inner.w, buttons_top - u * 0.6 - y);
+            if card.h > u * 3.0 {
+                draw_move_card(card, u, mr, self.game.ply_count(), gfx);
+            }
+            let bw = (inner.w - 3.0 * gap) / 4.0;
+            for (k, (label, a)) in [
+                ("«", Action::ViewStart),
+                ("‹", Action::ViewPrev),
+                ("›", Action::ViewNext),
+                ("»", Action::ViewEnd),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if button(
+                    Rect::new(inner.x + k as f32 * (bw + gap), buttons_top, bw, nav_h),
+                    label,
+                    &gfx.fonts.bold,
+                    nav_h * 0.62,
+                    false,
+                ) {
+                    action = Some(a);
+                }
+            }
+            let y2 = buttons_top + nav_h + gap;
+            let bw2 = (inner.w - 2.0 * gap) / 3.0;
+            if button(
+                Rect::new(inner.x, y2, bw2, nav_h),
+                "Erreur précédente",
+                &gfx.fonts.regular,
+                u * 0.85,
+                false,
+            ) {
+                jump = Some(false);
+            }
+            if button(
+                Rect::new(inner.x + bw2 + gap, y2, bw2, nav_h),
+                "Erreur suivante",
+                &gfx.fonts.bold,
+                u * 0.85,
+                true,
+            ) {
+                jump = Some(true);
+            }
+            if button(
+                Rect::new(inner.x + 2.0 * (bw2 + gap), y2, bw2, nav_h),
+                "Fermer",
+                &gfx.fonts.regular,
+                u * 0.85,
+                false,
+            ) {
+                close = true;
+            }
+        }
+        if close {
+            self.close_review();
+            return None;
+        }
+        if let Some(f) = jump {
+            self.jump_to_error(f);
+            return None;
+        }
+        action
+    }
+
+    /// Both players' scores out of 100, side by side.
+    fn draw_scores(&self, area: Rect, u: f32, r: &Review, names: &[String; 2], gfx: &Gfx) {
+        let gap = u * 0.6;
+        let w = (area.w - gap) / 2.0;
+        for (k, side) in [Side::White, Side::Black].into_iter().enumerate() {
+            let s = r.summary(side);
+            let card = Rect::new(area.x + k as f32 * (w + gap), area.y, w, area.h);
+            rounded_rect(card, u * 0.5, CARD_BG);
+            rounded_outline(card, u * 0.5, 1.0, Color::new(0.85, 0.70, 0.42, 0.18));
+            // Little pawn-coloured dot for the side.
+            let dot = if side == Side::White {
+                Color::new(0.95, 0.92, 0.85, 1.0)
+            } else {
+                Color::new(0.12, 0.10, 0.09, 1.0)
+            };
+            let small = (card.h * 0.2).min(u * 0.85);
+            let cy = card.y + card.h * 0.2;
+            draw_circle(card.x + u * 0.8, cy, small * 0.42, dot);
+            draw_circle_lines(card.x + u * 0.8, cy, small * 0.42, 1.0, BRASS_SOFT);
+            let name = ellipsize(&names[k], &gfx.fonts.bold, small, card.w - u * 1.8);
+            text(
+                &name,
+                card.x + u * 1.4,
+                cy + small * 0.36,
+                &gfx.fonts.bold,
+                small,
+                IVORY,
+            );
+            let big = (card.h * 0.46).round();
+            let score = s.score.to_string();
+            let sw = text_width(&score, &gfx.fonts.title, big);
+            let unit_s = "/100";
+            let uw = text_width(unit_s, &gfx.fonts.regular, small);
+            let x0 = card.x + (card.w - sw - uw - u * 0.2) / 2.0;
+            let by = card.y + card.h * 0.74;
+            let col = match s.score {
+                90.. => Color::new(0.47, 0.71, 0.24, 1.0),
+                75..=89 => BRASS,
+                55..=74 => Color::new(0.94, 0.76, 0.22, 1.0),
+                _ => Color::new(0.86, 0.38, 0.30, 1.0),
+            };
+            text(&score, x0, by, &gfx.fonts.title, big, col);
+            text(
+                unit_s,
+                x0 + sw + u * 0.2,
+                by,
+                &gfx.fonts.regular,
+                small,
+                MUTED,
+            );
+            let label = "Note de précision";
+            text_in(
+                label,
+                Rect::new(
+                    card.x,
+                    by + small * 0.2,
+                    card.w,
+                    card.y + card.h - by - small * 0.2,
+                ),
+                &gfx.fonts.regular,
+                small * 0.9,
+                MUTED,
+                true,
+            );
+        }
+    }
+}
+
+/// Evaluation graph (White up). Returns the clicked ply.
+fn draw_curve(area: Rect, r: &Review, cur: usize, u: f32) -> Option<usize> {
+    rounded_rect(area, u * 0.4, Color::new(0.10, 0.08, 0.07, 1.0));
+    let n = r.curve.len();
+    if n < 2 {
+        return None;
+    }
+    let x_at = |i: usize| area.x + area.w * i as f32 / (n - 1) as f32;
+    // White's winning chance as the height of the white area.
+    let y_at = |e: Eval| {
+        let w = e.win_percent() as f32 / 100.0;
+        area.y + area.h * (1.0 - w)
+    };
+    let bottom = area.y + area.h;
+    let white = Color::new(0.93, 0.90, 0.84, 0.92);
+    for i in 0..n - 1 {
+        let (x0, x1) = (x_at(i), x_at(i + 1));
+        let (y0, y1) = (y_at(r.curve[i]), y_at(r.curve[i + 1]));
+        draw_triangle(vec2(x0, y0), vec2(x1, y1), vec2(x0, bottom), white);
+        draw_triangle(vec2(x1, y1), vec2(x1, bottom), vec2(x0, bottom), white);
+    }
+    let mid = area.y + area.h / 2.0;
+    draw_line(
+        area.x,
+        mid,
+        area.x + area.w,
+        mid,
+        1.0,
+        Color::new(0.5, 0.45, 0.4, 0.5),
+    );
+    // Errors as dots on the curve.
+    for m in &r.moves {
+        if matches!(
+            m.class,
+            MoveClass::Mistake | MoveClass::Blunder | MoveClass::Miss | MoveClass::Brilliant
+        ) {
+            let x = x_at(m.ply + 1);
+            let y = y_at(r.curve[m.ply + 1]);
+            draw_circle(x, y, (u * 0.28).max(2.5), class_color(m.class));
+        }
+    }
+    let cx = x_at(cur.min(n - 1));
+    draw_line(cx, area.y, cx, bottom, 2.0, BRASS);
+    let mouse = Vec2::from(mouse_position());
+    if is_mouse_button_released(MouseButton::Left) && area.contains(mouse) {
+        let f = ((mouse.x - area.x) / area.w).clamp(0.0, 1.0);
+        return Some((f * (n - 1) as f32).round() as usize);
+    }
+    None
+}
+
+/// The shown move: class, evaluation, explanation, better move.
+fn draw_move_card(area: Rect, u: f32, mr: Option<&review::MoveReview>, plies: usize, gfx: &Gfx) {
+    rounded_rect(area, u * 0.5, CARD_BG);
+    rounded_outline(area, u * 0.5, 1.0, Color::new(0.85, 0.70, 0.42, 0.18));
+    let pad = u * 0.7;
+    let inner = Rect::new(
+        area.x + pad,
+        area.y + pad,
+        area.w - 2.0 * pad,
+        area.h - 2.0 * pad,
+    );
+    let Some(m) = mr else {
+        let msg = format!(
+            "Position de départ. Avancez coup par coup ({plies} demi-coups) ou allez à l'erreur suivante."
+        );
+        for (k, line) in wrap(&msg, &gfx.fonts.regular, u * 0.85, inner.w)
+            .iter()
+            .enumerate()
+        {
+            text(
+                line,
+                inner.x,
+                inner.y + u * (0.9 + 1.2 * k as f32),
+                &gfx.fonts.regular,
+                u * 0.85,
+                MUTED,
+            );
+        }
+        return;
+    };
+    let rad = u * 0.75;
+    badge(vec2(inner.x + rad, inner.y + rad), rad, m.class, gfx);
+    let number = m.ply / 2 + 1;
+    let head = if m.mover == Side::White {
+        format!("{number}. {}", m.san)
+    } else {
+        format!("{number}… {}", m.san)
+    };
+    let hx = inner.x + rad * 2.0 + u * 0.5;
+    text(
+        &head,
+        hx,
+        inner.y + rad * 1.35,
+        &gfx.fonts.bold,
+        u * 1.05,
+        IVORY,
+    );
+    let hw = text_width(&head, &gfx.fonts.bold, u * 1.05);
+    text(
+        &format!(" · {}", m.class.name()),
+        hx + hw,
+        inner.y + rad * 1.35,
+        &gfx.fonts.bold,
+        u * 1.0,
+        class_color(m.class),
+    );
+    // Evaluation after the move, White's point of view.
+    let white_eval = if m.mover == Side::White {
+        m.after
+    } else {
+        m.after.flip()
+    };
+    let ev = white_eval.label();
+    let ew = text_width(&ev, &gfx.fonts.bold, u * 0.9);
+    let eval_box = Rect::new(
+        inner.x + inner.w - ew - u * 0.8,
+        inner.y + rad * 0.35,
+        ew + u * 0.8,
+        rad * 1.3,
+    );
+    let white_better = white_eval.win_percent() >= 50.0;
+    rounded_rect(
+        eval_box,
+        u * 0.3,
+        if white_better {
+            Color::new(0.93, 0.90, 0.84, 1.0)
+        } else {
+            Color::new(0.16, 0.13, 0.11, 1.0)
+        },
+    );
+    text_in(
+        &ev,
+        eval_box,
+        &gfx.fonts.bold,
+        u * 0.9,
+        if white_better {
+            Color::new(0.12, 0.10, 0.09, 1.0)
+        } else {
+            IVORY
+        },
+        true,
+    );
+    let mut y = inner.y + rad * 2.0 + u * 0.9;
+    let size = u * 0.88;
+    let lh = size * 1.32;
+    // `y` is a baseline: the last line only needs room for its descenders.
+    let max_lines = ((inner.y + inner.h - y - size * 0.3) / lh + 1.0)
+        .floor()
+        .max(1.0) as usize;
+    let lines = wrap(&m.comment, &gfx.fonts.regular, size, inner.w);
+    let n = lines.len().min(max_lines);
+    for (k, line) in lines.iter().take(n).enumerate() {
+        let line = if k + 1 == n && lines.len() > n {
+            format!("{line}…")
+        } else {
+            line.clone()
+        };
+        text(&line, inner.x, y, &gfx.fonts.regular, size, IVORY);
+        y += lh;
+    }
+}
