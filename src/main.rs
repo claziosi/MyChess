@@ -50,7 +50,6 @@ enum Mode {
 enum Action {
     Undo,
     Resign,
-    ToggleMode,
     OpenSetup,
     TogglePieces,
     Flip,
@@ -83,6 +82,8 @@ enum Action {
     SetPieces(PieceSet),
     SetBoard(BoardTheme),
     SetFlipped(bool),
+    /// Render resolution, in thousandths of the screen's optimal one.
+    SetResolution(u16),
     /// Resigns the game in progress and opens its analysis.
     ResignAndReview,
 }
@@ -255,6 +256,9 @@ struct App {
     board_theme: BoardTheme,
     /// First row of the move list when scrolled by hand.
     move_scroll: Option<usize>,
+    /// Render resolution in thousandths of the optimal one (1000 = one
+    /// drawing unit per real pixel of the screen).
+    resolution: u16,
 }
 
 /// Graphics resources that depend on the screen size.
@@ -263,17 +267,37 @@ struct Gfx {
     art: PieceArt,
     portraits: Portraits,
     board: Option<(u32, u32, BoardTheme, Texture2D)>,
+    /// Board size asked for while the window is being resized, and since when.
+    board_pending: Option<(u32, u32, f64)>,
     backdrop: Option<(u32, u32, Texture2D)>,
 }
 
 impl Gfx {
     fn board(&mut self, sq: u32, border: u32, theme: BoardTheme) -> &Texture2D {
-        let stale = self
-            .board
-            .as_ref()
-            .is_none_or(|(s, b, t, _)| *s != sq || *b != border || *t != theme);
-        if stale {
+        let now = get_time();
+        let (same_size, same_theme) = match &self.board {
+            Some((s, b, t, _)) => (*s == sq && *b == border, *t == theme),
+            None => (false, false),
+        };
+        if same_size {
+            self.board_pending = None;
+        }
+        // A large board takes a moment to generate (even more at the
+        // screen's optimal resolution): while the window is being resized,
+        // the previous texture is stretched and the new one is made once the
+        // size has settled.
+        let settled = match self.board_pending {
+            Some((s, b, since)) if s == sq && b == border => now - since > 0.15,
+            _ => {
+                if !same_size {
+                    self.board_pending = Some((sq, border, now));
+                }
+                false
+            }
+        };
+        if !same_theme || (!same_size && settled) {
             self.board = Some((sq, border, theme, wood::board_texture(sq, border, theme)));
+            self.board_pending = None;
         }
         &self.board.as_ref().unwrap().3
     }
@@ -310,13 +334,13 @@ struct Layout {
 
 impl Layout {
     fn compute() -> Layout {
-        let (w, h) = (screen_width(), screen_height());
-        let m = (w.min(h) * 0.025).max(8.0);
+        let (w, h) = (sw(), sh());
+        let m = (w.min(h) * 0.025).max(pt(8.0));
         if w > h * 1.1 {
             // Landscape: players above and below the board on the left, the
             // panel with its toolbar on the right.
-            let panel_w = (w * 0.34).clamp(300.0, 600.0);
-            let unit = (panel_w / 22.0).clamp(12.0, 22.0).round();
+            let panel_w = (w * 0.34).clamp(pt(300.0), pt(600.0));
+            let unit = (panel_w / 22.0).clamp(pt(12.0), pt(22.0)).round();
             let strip_h = (unit * 2.9).min(h * 0.075).round();
             let gap = (m * 0.4).round();
             let avail_w = w - panel_w - 3.0 * m;
@@ -343,7 +367,7 @@ impl Layout {
             }
         } else {
             // Portrait (phones): strips above/below the board, panel underneath.
-            let unit = (w.min(h * 0.6) / 24.0).clamp(13.0, 34.0).round();
+            let unit = (w.min(h * 0.6) / 24.0).clamp(pt(13.0), pt(34.0)).round();
             let strip_h = unit * 2.6;
             let safe_top = m * 2.5; // room for status bars / notches
             let below = panel::PORTRAIT_PANEL_UNITS * unit;
@@ -528,6 +552,7 @@ impl App {
             replay: None,
             board_theme: BoardTheme::Walnut,
             move_scroll: None,
+            resolution: 1000,
         }
     }
 
@@ -904,6 +929,7 @@ impl App {
             Action::SetPieces(p) => self.piece_set = p,
             Action::SetBoard(b) => self.board_theme = b,
             Action::SetFlipped(f) => self.flipped = f,
+            Action::SetResolution(r) => self.resolution = r,
             Action::ViewStart => {
                 self.replay = None;
                 self.set_view(0)
@@ -924,15 +950,6 @@ impl App {
             Action::ViewPly(p) => {
                 self.replay = None;
                 self.set_view(p)
-            }
-            Action::ToggleMode => {
-                self.autoplay = false;
-                self.tab = Tab::Game;
-                self.mode = match self.mode {
-                    Mode::VsComputer => Mode::TwoPlayers,
-                    Mode::TwoPlayers => Mode::VsComputer,
-                };
-                self.new_game();
             }
             Action::OpenSetup => {
                 self.setup = Some(Setup {
@@ -1231,7 +1248,7 @@ impl App {
         if !self.is_human_turn() || self.is_over() || self.view.is_some() {
             return;
         }
-        let mouse = Vec2::from(mouse_position());
+        let mouse = mouse();
 
         if is_mouse_button_pressed(MouseButton::Left) {
             let Some(sq) = self.square_at(l, mouse) else {
@@ -1278,10 +1295,19 @@ impl App {
         let tex = gfx
             .board(l.sq as u32, l.border as u32, self.board_theme)
             .clone();
-        draw_texture(&tex, br.x, br.y, WHITE);
+        draw_texture_ex(
+            &tex,
+            br.x,
+            br.y,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(br.w, br.h)),
+                ..Default::default()
+            },
+        );
 
         // Coordinates engraved in the frame.
-        let fsize = (l.border * 0.52).round().max(10.0);
+        let fsize = (l.border * 0.52).round().max(pt(10.0));
         let coord = Color::new(0.95, 0.84, 0.62, 0.92);
         for i in 0..8u8 {
             let (file, rank) = if self.flipped { (7 - i, i) } else { (i, 7 - i) };
@@ -1328,7 +1354,7 @@ impl App {
         }
 
         // Drag target outline.
-        let mouse = Vec2::from(mouse_position());
+        let mouse = mouse();
         let dragging_now = self.dragging.is_some() && is_mouse_button_down(MouseButton::Left);
         if dragging_now {
             if let Some(sq) = self.square_at(l, mouse) {
@@ -1914,7 +1940,7 @@ impl App {
             BRASS,
             true,
         );
-        let mouse = Vec2::from(mouse_position());
+        let mouse = mouse();
         // Ignore input until the tap that opened the picker is fully over
         // (press and release can land in the same frame on fast taps).
         let clicked = self.promotion_armed && is_mouse_button_pressed(MouseButton::Left);
@@ -1961,10 +1987,10 @@ impl App {
         let Some(mut s) = self.setup else {
             return false;
         };
-        let (w, h) = (screen_width(), screen_height());
+        let (w, h) = (sw(), sh());
         let u = l.unit;
         draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
-        let m = (w.min(h) * 0.03).max(8.0);
+        let m = (w.min(h) * 0.03).max(pt(8.0));
         let pw = (w - 2.0 * m).min(u * 70.0);
         let panel = Rect::new((w - pw) / 2.0, m, pw, h - 2.0 * m);
         soft_shadow(panel, u, u * 1.5, vec2(0.0, u * 0.5), 0.6);
@@ -1996,7 +2022,7 @@ impl App {
             u * 2.2,
             u * 2.2,
         );
-        let mouse = Vec2::from(mouse_position());
+        let mouse = mouse();
         let released = is_mouse_button_released(MouseButton::Left);
         let closing = button(close, "×", &gfx.fonts.bold, u * 1.4, false)
             || is_key_pressed(KeyCode::Escape)
@@ -2027,7 +2053,7 @@ impl App {
     /// Setup step 0: a card per character, plus Stockfish on desktop.
     fn setup_rivals(&mut self, s: &mut Setup, grid: Rect, l: &Layout, gfx: &mut Gfx) {
         let u = l.unit;
-        let mouse = Vec2::from(mouse_position());
+        let mouse = mouse();
         let released = is_mouse_button_released(MouseButton::Left);
         let count = OPPONENTS.len() + usize::from(external::POSSIBLE);
         let cols = if grid.w > u * 44.0 { 2 } else { 1 };
@@ -2542,10 +2568,10 @@ impl App {
         if !self.training_open {
             return;
         }
-        let (w, h) = (screen_width(), screen_height());
+        let (w, h) = (sw(), sh());
         let u = l.unit;
         draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
-        let m = (w.min(h) * 0.03).max(8.0);
+        let m = (w.min(h) * 0.03).max(pt(8.0));
         let pw = (w - 2.0 * m).min(u * 44.0);
         let ph = (h - 2.0 * m).min(u * 37.0);
         let panel = Rect::new((w - pw) / 2.0, (h - ph) / 2.0, pw, ph);
@@ -2572,7 +2598,7 @@ impl App {
             u * 2.2,
             u * 2.2,
         );
-        let mouse = Vec2::from(mouse_position());
+        let mouse = mouse();
         let released = is_mouse_button_released(MouseButton::Left);
         if button(close, "×", &gfx.fonts.bold, u * 1.4, false)
             || is_key_pressed(KeyCode::Escape)
@@ -2926,7 +2952,7 @@ impl App {
                 return true;
             }
         }
-        is_mouse_button_released(MouseButton::Left) && card.contains(Vec2::from(mouse_position()))
+        is_mouse_button_released(MouseButton::Left) && card.contains(mouse())
     }
 
     /// A short message at the bottom of the screen (e.g. where a file was saved).
@@ -2935,7 +2961,7 @@ impl App {
             return;
         };
         let u = l.unit;
-        let (w, h) = (screen_width(), screen_height());
+        let (w, h) = (sw(), sh());
         let fade = ((5.0 - (get_time() - since)) as f32).clamp(0.0, 1.0);
         let max_w = (w - 4.0 * u).min(u * 44.0);
         let lines = wrap(msg, &gfx.fonts.regular, u * 0.85, max_w - 2.0 * u);
@@ -3064,6 +3090,14 @@ async fn main() {
             _ => Tab::Game,
         };
     }
+    // MYCHESS_RES=2000 draws at twice the optimal resolution (to check a
+    // Retina-like render scale on a standard screen).
+    if let Some(r) = std::env::var("MYCHESS_RES")
+        .ok()
+        .and_then(|r| r.parse().ok())
+    {
+        app.resolution = r;
+    }
     if std::env::var("MYCHESS_BOARD").is_ok_and(|b| b == "maple") {
         app.board_theme = BoardTheme::Maple;
     }
@@ -3075,11 +3109,14 @@ async fn main() {
         art: PieceArt::load(),
         portraits: Portraits::load(&OPPONENTS.map(|o| o.portrait)),
         board: None,
+        board_pending: None,
         backdrop: None,
     };
     loop {
+        set_render_scale(screen_dpi_scale() * app.resolution as f32 / 1000.0);
+        apply_render_scale();
         let layout = Layout::compute();
-        let (w, h) = (screen_width(), screen_height());
+        let (w, h) = (sw(), sh());
         let bg = gfx.backdrop(w as u32, h as u32).clone();
         draw_texture_ex(
             &bg,

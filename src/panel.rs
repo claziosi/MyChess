@@ -92,7 +92,7 @@ impl App {
         let p = l.panel;
         // The unit shrinks on short windows so the game tab keeps room for
         // several moves.
-        let u = l.unit.min(p.h / 30.0).floor().max(9.0);
+        let u = l.unit.min(p.h / 30.0).floor().max(pt(9.0));
         soft_shadow(p, u, u * 1.2, vec2(0.0, u * 0.4), 0.45);
         rounded_rect(p, u * 0.8, PANEL_BG);
         rounded_outline(p, u * 0.8, 1.0, Color::new(0.85, 0.70, 0.42, 0.18));
@@ -143,7 +143,7 @@ impl App {
     fn draw_toolbar(&self, bar: Rect, u: f32, compact: bool, gfx: &Gfx) -> Option<Action> {
         let n = Tab::ALL.len() as f32;
         let w = bar.w / n;
-        let mouse = Vec2::from(mouse_position());
+        let mouse = mouse();
         let mut out = None;
         // The labels share one size, the largest that fits every tab.
         let fits = |short: bool| {
@@ -253,7 +253,7 @@ impl App {
             for (k, (label, info)) in [("Coups", false), ("Infos", true)].into_iter().enumerate() {
                 let r = Rect::new(area.x + k as f32 * half, top, half, sub_h);
                 let on = self.info_tab == info;
-                let hover = r.contains(Vec2::from(mouse_position()));
+                let hover = r.contains(mouse());
                 text_in(
                     label,
                     r,
@@ -468,7 +468,7 @@ impl App {
         let max_start = rows.saturating_sub(fit);
         // Follow the current move, unless the list was scrolled by hand.
         let auto = (focus_row + 1).saturating_sub(fit).min(max_start);
-        let mouse = Vec2::from(mouse_position());
+        let mouse = mouse();
         if area.contains(mouse) {
             let wheel = mouse_wheel().1;
             if wheel != 0.0 {
@@ -670,7 +670,7 @@ impl App {
 
     /// A large menu entry: icon, title, one line of description.
     fn menu_card(r: Rect, icon: Icon, title: &str, desc: &str, u: f32, gfx: &Gfx) -> bool {
-        let mouse = Vec2::from(mouse_position());
+        let mouse = mouse();
         let hover = r.contains(mouse);
         rounded_rect(
             r,
@@ -920,11 +920,11 @@ impl App {
     fn draw_settings_tab(&mut self, area: Rect, u: f32, gfx: &mut Gfx) -> Option<Action> {
         let mut y = self.tab_title("Réglages", area, u, gfx);
         let mut out = None;
-        let mouse = Vec2::from(mouse_position());
+        let mouse = mouse();
         let released = is_mouse_button_released(MouseButton::Left);
         let hs = (u * 0.95).round();
         // Squeeze the tiles a little on short panels.
-        let tile_h = ((area.h - u * 17.0) / 2.0).clamp(u * 3.6, u * 6.0);
+        let tile_h = ((area.h - u * 22.0) / 2.0).clamp(u * 3.4, u * 6.0);
 
         // Pieces.
         text("Pièces", area.x, y, &gfx.fonts.bold, hs, IVORY);
@@ -1037,9 +1037,27 @@ impl App {
         }
         y += tile_h + u * 1.4;
 
-        // Orientation and mode.
+        // Render resolution: the screen's optimal one and lower ones.
         let ch = u * 2.0;
         let half = (area.w - gap) / 2.0;
+        text("Résolution", area.x, y, &gfx.fonts.bold, hs, IVORY);
+        y += u * 0.5;
+        let choices = resolution_choices();
+        for (k, (permille, label)) in choices.iter().enumerate() {
+            let r = Rect::new(
+                area.x + (k % 2) as f32 * (half + gap),
+                y + (k / 2) as f32 * (ch + gap),
+                half,
+                ch,
+            );
+            let on = (self.resolution as i32 - *permille as i32).abs() <= 5;
+            if chip(r, label, &gfx.fonts.regular, u * 0.85, on) {
+                out = Some(Action::SetResolution(*permille));
+            }
+        }
+        y += choices.len().div_ceil(2) as f32 * (ch + gap) - gap + u * 1.4;
+
+        // Orientation and mode.
         text("Orientation", area.x, y, &gfx.fonts.bold, hs, IVORY);
         y += u * 0.5;
         for (k, (label, flipped)) in [("Blancs en bas", false), ("Noirs en bas", true)]
@@ -1058,25 +1076,6 @@ impl App {
             }
         }
         y += ch + u * 1.4;
-        if y + u * 0.5 + ch <= area.y + area.h {
-            text("Mode de jeu", area.x, y, &gfx.fonts.bold, hs, IVORY);
-            y += u * 0.5;
-            for (k, (label, mode)) in [
-                ("Contre l'ordinateur", Mode::VsComputer),
-                ("Deux joueurs", Mode::TwoPlayers),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let r = Rect::new(area.x + k as f32 * (half + gap), y, half, ch);
-                if chip(r, label, &gfx.fonts.regular, u * 0.9, self.mode == mode)
-                    && self.mode != mode
-                {
-                    out = Some(Action::ToggleMode);
-                }
-            }
-            y += ch + u * 1.0;
-        }
         if DESKTOP && training::dir().is_some() && y + u * 2.3 <= area.y + area.h {
             let label = if self.training.is_running() {
                 "Entraînement NNUE (en cours)"
@@ -1092,10 +1091,38 @@ impl App {
     }
 }
 
+/// Resolutions offered in the settings, in thousandths of the screen's
+/// optimal one, with their labels ("2960 × 1880 (optimale)").
+pub fn resolution_choices() -> Vec<(u16, String)> {
+    let dpi = screen_dpi_scale().max(0.25);
+    let (w, h) = (screen_width() * dpi, screen_height() * dpi);
+    let mut v: Vec<u16> = vec![1000, 750, 500];
+    // "Standard": one drawing unit per point, as before (high-DPI screens).
+    let standard = (1000.0 / dpi).round() as u16;
+    if dpi > 1.05 && !v.iter().any(|p| (*p as i32 - standard as i32).abs() < 60) {
+        v.push(standard);
+    }
+    v.sort_unstable_by(|a, b| b.cmp(a));
+    v.into_iter()
+        .map(|p| {
+            let k = p as f32 / 1000.0;
+            let size = format!("{} × {}", (w * k).round(), (h * k).round());
+            let label = if p == 1000 {
+                format!("{size} (optimale)")
+            } else if p == standard && dpi > 1.05 {
+                format!("{size} (standard)")
+            } else {
+                size
+            };
+            (p, label)
+        })
+        .collect()
+}
+
 /// A full-width button with an icon before its label.
 fn nav_label_button(r: Rect, icon: Icon, label: &str, u: f32, gfx: &Gfx) -> bool {
     let clicked = button(r, "", &gfx.fonts.regular, u, false);
-    let hover = r.contains(Vec2::from(mouse_position()));
+    let hover = r.contains(mouse());
     let color = if hover { BRASS } else { IVORY };
     let fs = fit_size(label, &gfx.fonts.regular, u * 0.95, r.w - u * 4.0);
     let tw = text_width(label, &gfx.fonts.regular, fs);

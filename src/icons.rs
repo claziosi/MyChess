@@ -288,7 +288,7 @@ pub fn draw_tooltip(font: &Font, unit: f32) {
     let w = text_width(&label, font, size) + unit * 1.2;
     let h = unit * 1.6;
     let mut x = a.x + a.w / 2.0 - w / 2.0;
-    x = x.clamp(4.0, screen_width() - w - 4.0);
+    x = x.clamp(pt(4.0), sw() - w - pt(4.0));
     let mut y = a.y - h - unit * 0.3;
     if y < 4.0 {
         y = a.y + a.h + unit * 0.3;
@@ -302,7 +302,7 @@ pub fn draw_tooltip(font: &Font, unit: f32) {
 /// A square-ish icon button. `on` marks a toggled state. Returns true when
 /// clicked (on release). Shows `label` as a tooltip on hover.
 pub fn icon_button(r: Rect, icon: Icon, label: &str, enabled: bool, on: bool) -> bool {
-    let mouse = Vec2::from(mouse_position());
+    let mouse = mouse();
     let hover = enabled && r.contains(mouse);
     let pressed = hover && is_mouse_button_down(MouseButton::Left);
     let radius = r.h.min(r.w) * 0.2;
@@ -336,7 +336,7 @@ pub fn icon_button(r: Rect, icon: Icon, label: &str, enabled: bool, on: bool) ->
 /// A wide button with an icon on the left of its label, in the style of the
 /// navigation buttons. Returns true when clicked.
 pub fn nav_button(r: Rect, icon: Icon, label: &str, enabled: bool) -> bool {
-    let mouse = Vec2::from(mouse_position());
+    let mouse = mouse();
     let hover = enabled && r.contains(mouse);
     let pressed = hover && is_mouse_button_down(MouseButton::Left);
     let radius = r.h * 0.2;

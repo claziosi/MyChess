@@ -888,7 +888,7 @@ fn draw_curve(area: Rect, r: &Review, cur: usize, u: f32) -> Option<usize> {
     }
     let cx = x_at(cur.min(n - 1));
     draw_line(cx, area.y, cx, bottom, 2.0, BRASS);
-    let mouse = Vec2::from(mouse_position());
+    let mouse = mouse();
     if is_mouse_button_released(MouseButton::Left) && area.contains(mouse) {
         let f = ((mouse.x - area.x) / area.w).clamp(0.0, 1.0);
         return Some((f * (n - 1) as f32).round() as usize);

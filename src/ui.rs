@@ -1,6 +1,66 @@
 //! Small drawing helpers: palette, rounded panels, shadows, text and buttons.
 
 use macroquad::prelude::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+// ----- render resolution -------------------------------------------------------
+
+/// Drawing units per logical (point) pixel. Macroquad works in points; on a
+/// Retina or high-DPI screen there are 2 (or more) real pixels per point, so
+/// drawing in points renders the board and pieces at half resolution. The app
+/// therefore draws in its own units: `render_scale()` of them per point, and
+/// generates every texture at that size. With the screen's DPI scale, one
+/// unit is one real pixel (the sharpest, "optimal" resolution).
+static SCALE_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
+
+pub fn render_scale() -> f32 {
+    f32::from_bits(SCALE_BITS.load(Ordering::Relaxed))
+}
+
+pub fn set_render_scale(s: f32) {
+    SCALE_BITS.store(s.clamp(0.25, 8.0).to_bits(), Ordering::Relaxed);
+}
+
+/// Screen width in drawing units.
+pub fn sw() -> f32 {
+    screen_width() * render_scale()
+}
+
+/// Screen height in drawing units.
+pub fn sh() -> f32 {
+    screen_height() * render_scale()
+}
+
+/// Mouse (or touch) position in drawing units.
+pub fn mouse() -> Vec2 {
+    Vec2::from(mouse_position()) * render_scale()
+}
+
+/// A size given in points, in drawing units.
+pub fn pt(v: f32) -> f32 {
+    v * render_scale()
+}
+
+/// Makes the drawing units map onto the whole window (call every frame).
+pub fn apply_render_scale() {
+    // `Camera2D::from_display_rect` is upside down on screen in macroquad 0.4:
+    // build the y-down camera by hand.
+    let (w, h) = (sw(), sh());
+    set_camera(&Camera2D {
+        target: vec2(w / 2.0, h / 2.0),
+        zoom: vec2(2.0 / w, 2.0 / h),
+        ..Default::default()
+    });
+}
+
+/// Font size and scale for macroquad, which rasterises glyphs at
+/// `font_size` times the DPI scale: glyphs come out at one texel per real
+/// pixel whatever the render scale.
+fn font_params(size: f32) -> (u16, f32) {
+    let s = render_scale();
+    let fs = (size / s).round().max(1.0);
+    (fs as u16, size / fs)
+}
 
 pub const BRASS: Color = Color::new(0.85, 0.70, 0.42, 1.0);
 pub const BRASS_SOFT: Color = Color::new(0.85, 0.70, 0.42, 0.35);
@@ -101,7 +161,8 @@ pub fn soft_shadow(r: Rect, radius: f32, spread: f32, offset: Vec2, strength: f3
 }
 
 pub fn text_width(text: &str, font: &Font, size: f32) -> f32 {
-    measure_text(text, Some(font), size.round() as u16, 1.0).width
+    let (fs, k) = font_params(size.round().max(1.0));
+    measure_text(text, Some(font), fs, k).width
 }
 
 /// Draws text with its baseline at `y`.
@@ -112,7 +173,8 @@ pub fn text(s: &str, x: f32, y: f32, font: &Font, size: f32, color: Color) {
         y.round(),
         TextParams {
             font: Some(font),
-            font_size: size.round().max(1.0) as u16,
+            font_size: font_params(size.round().max(1.0)).0,
+            font_scale: font_params(size.round().max(1.0)).1,
             color,
             ..Default::default()
         },
@@ -121,7 +183,8 @@ pub fn text(s: &str, x: f32, y: f32, font: &Font, size: f32, color: Color) {
 
 /// Draws text vertically centered in `r` (left aligned, or centered if `center`).
 pub fn text_in(s: &str, r: Rect, font: &Font, size: f32, color: Color, center: bool) {
-    let m = measure_text(s, Some(font), size.round() as u16, 1.0);
+    let (fs, k) = font_params(size.round().max(1.0));
+    let m = measure_text(s, Some(font), fs, k);
     let x = if center {
         r.x + (r.w - m.width) / 2.0
     } else {
@@ -167,7 +230,7 @@ pub fn wrap(s: &str, font: &Font, size: f32, max_w: f32) -> Vec<String> {
 
 /// A rounded button. Returns true when it is tapped/clicked (on release).
 pub fn button(r: Rect, label: &str, font: &Font, size: f32, primary: bool) -> bool {
-    let mouse = Vec2::from(mouse_position());
+    let mouse = mouse();
     let hover = r.contains(mouse);
     let pressed = hover && is_mouse_button_down(MouseButton::Left);
     let radius = r.h * 0.22;
@@ -208,7 +271,7 @@ pub fn button(r: Rect, label: &str, font: &Font, size: f32, primary: bool) -> bo
 
 /// A selectable chip (toggle). Returns true when tapped (on release).
 pub fn chip(r: Rect, label: &str, font: &Font, size: f32, selected: bool) -> bool {
-    let mouse = Vec2::from(mouse_position());
+    let mouse = mouse();
     let hover = r.contains(mouse);
     let radius = r.h * 0.5;
     let bg = match (selected, hover) {
