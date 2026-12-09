@@ -31,13 +31,18 @@ impl Fonts {
 pub enum PieceSet {
     Classic,
     Modern,
+    /// Flat Staunton pieces (Chessnut set by Alexis Luengas, Apache 2.0).
+    Staunton,
 }
 
 impl PieceSet {
+    pub const ALL: [PieceSet; 3] = [PieceSet::Classic, PieceSet::Modern, PieceSet::Staunton];
+
     pub fn next(self) -> PieceSet {
         match self {
             PieceSet::Classic => PieceSet::Modern,
-            PieceSet::Modern => PieceSet::Classic,
+            PieceSet::Modern => PieceSet::Staunton,
+            PieceSet::Staunton => PieceSet::Classic,
         }
     }
 
@@ -45,6 +50,7 @@ impl PieceSet {
         match self {
             PieceSet::Classic => "Classiques",
             PieceSet::Modern => "Modernes",
+            PieceSet::Staunton => "Staunton",
         }
     }
 }
@@ -70,6 +76,7 @@ macro_rules! piece_set {
 
 const CLASSIC: [&str; 12] = piece_set!("classic");
 const MODERN: [&str; 12] = piece_set!("modern");
+const STAUNTON: [&str; 12] = piece_set!("staunton");
 
 fn piece_index(side: Side, kind: PieceKind) -> usize {
     side.index() * 6 + kind.index()
@@ -93,6 +100,7 @@ impl PieceArt {
         let mut trees = HashMap::new();
         trees.insert(PieceSet::Classic, parse(&CLASSIC));
         trees.insert(PieceSet::Modern, parse(&MODERN));
+        trees.insert(PieceSet::Staunton, parse(&STAUNTON));
         PieceArt {
             trees,
             cache: HashMap::new(),

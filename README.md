@@ -5,6 +5,17 @@ Android, iOS, Windows, macOS (et Linux).
 
 <img src="docs/desktop.png" width="600" alt="Ordinateur"> <img src="docs/mobile.png" width="210" alt="Mobile">
 
+<img src="docs/erable-staunton.png" width="600" alt="Échiquier érable clair et pièces Staunton">
+
+- **Interface à onglets** : les joueurs (portrait, pendule, pièces prises) au-dessus
+  et au-dessous de l'échiquier, et à droite une barre d'outils à icônes
+  (Partie, Nouvelle partie, Analyse, Parties, Réglages). L'onglet Partie laisse
+  presque toute la place à la feuille de partie (coups numérotés en deux colonnes,
+  avec figurines), aux boutons début / précédent / lecture / suivant / fin et à
+  une rangée d'icônes (annuler, abandonner, tourner, PGN, analyser). Sur mobile,
+  les onglets passent en bas de l'écran.
+- **Réglages** : trois jeux de pièces (Classiques, Modernes, Staunton) et deux
+  échiquiers (noyer, érable clair).
 - Toutes les règles : coups légaux, roque, prise en passant, promotion (au choix),
   échec, mat, pat, règle des 50 coups, triple répétition, matériel insuffisant.
 - 10 adversaires avec leur personnalité et leur portrait, de Léo (≈ 600 Elo) à
@@ -53,6 +64,8 @@ MyChess/
 │   └── tests/           tests (perft de référence, règles spéciales, IA)
 ├── src/               application macroquad
 │   ├── main.rs          mise en page, entrées, rendu, boucle de jeu
+│   ├── panel.rs         panneau à onglets : barre d'outils, coups, navigation, réglages
+│   ├── icons.rs         icônes dessinées (barre d'outils, boutons) et infobulles
 │   ├── assets.rs        polices et pièces SVG embarquées, rendu resvg
 │   ├── wood.rs          textures bois procédurales (plateau, cadre, fond)
 │   └── ui.rs            panneaux arrondis, ombres, textes, boutons
@@ -308,6 +321,10 @@ ou par un tag `v*`, elle publie aussi une *release* GitHub avec un fichier par p
 - Pièces « Classiques » (fantasy) et « Modernes » (spatial) : Maurizio Monge,
   [chess-art](https://github.com/maurimo/chess-art), licence MIT
   (`assets/pieces/LICENSE-MIT-Maurizio-Monge.txt`). Couleurs retouchées en ivoire et ébène.
+- Pièces « Staunton » : jeu Chessnut d'Alexis Luengas,
+  [chessnut-pieces](https://github.com/LexLuengas/chessnut-pieces), licence Apache 2.0
+  (`assets/pieces/LICENSE-Apache-2.0-Chessnut.txt`). Modification : blancs teintés ivoire.
+- Icônes de la barre d'outils : dessinées par le programme (`src/icons.rs`).
 - Polices [Cinzel](https://fonts.google.com/specimen/Cinzel) (Natanael Gama) et
   [Lato](https://fonts.google.com/specimen/Lato) (Łukasz Dziedzic) : SIL Open Font License
   (`assets/fonts/`).

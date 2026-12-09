@@ -64,6 +64,8 @@ struct Species {
     late: Rgb,
     rings: f32,
     warp: f32,
+    /// How visible the growth rings are (1 = natural, lower = smoother).
+    grain: f32,
 }
 
 const MAPLE: Species = Species {
@@ -71,19 +73,64 @@ const MAPLE: Species = Species {
     late: Rgb(0.86, 0.71, 0.50),
     rings: 0.045,
     warp: 3.0,
+    grain: 1.0,
 };
 const WALNUT: Species = Species {
     early: Rgb(0.55, 0.36, 0.22),
     late: Rgb(0.38, 0.23, 0.13),
     rings: 0.07,
     warp: 3.6,
+    grain: 1.0,
 };
 const MAHOGANY: Species = Species {
     early: Rgb(0.42, 0.19, 0.11),
     late: Rgb(0.27, 0.11, 0.06),
     rings: 0.05,
     warp: 4.0,
+    grain: 1.0,
 };
+/// Light theme: pale maple and an orange cherry, with a quiet grain.
+const PALE_MAPLE: Species = Species {
+    early: Rgb(0.96, 0.89, 0.75),
+    late: Rgb(0.92, 0.83, 0.66),
+    rings: 0.035,
+    warp: 2.4,
+    grain: 0.55,
+};
+const CHERRY: Species = Species {
+    early: Rgb(0.86, 0.58, 0.35),
+    late: Rgb(0.76, 0.47, 0.26),
+    rings: 0.04,
+    warp: 2.8,
+    grain: 0.6,
+};
+const TEAK: Species = Species {
+    early: Rgb(0.50, 0.33, 0.20),
+    late: Rgb(0.38, 0.24, 0.14),
+    rings: 0.05,
+    warp: 3.6,
+    grain: 0.9,
+};
+
+/// The look of the board.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BoardTheme {
+    /// Maple and walnut squares in a mahogany frame (the original board).
+    Walnut,
+    /// Lighter wood: pale maple and orange cherry, smooth, in a teak frame.
+    Maple,
+}
+
+impl BoardTheme {
+    pub const ALL: [BoardTheme; 2] = [BoardTheme::Walnut, BoardTheme::Maple];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BoardTheme::Walnut => "Noyer",
+            BoardTheme::Maple => "Érable clair",
+        }
+    }
+}
 
 /// Wood color at a point. `u` runs across the grain, `v` along it (pixels).
 fn wood(sp: &Species, u: f32, v: f32, scale: f32, seed: u32) -> Rgb {
@@ -95,8 +142,10 @@ fn wood(sp: &Species, u: f32, v: f32, scale: f32, seed: u32) -> Rgb {
     let ring = ring.powf(2.2);
     let fibre = fbm(u * 0.9, v * 0.035, seed + 7, 3);
     let pores = fbm(u * 3.0, v * 0.25, seed + 13, 2);
-    let base = sp.early.lerp(sp.late, ring * 0.85 + (fibre - 0.5) * 0.35);
-    base.scale(0.94 + 0.12 * pores)
+    let base = sp
+        .early
+        .lerp(sp.late, (ring * 0.85 + (fibre - 0.5) * 0.35) * sp.grain);
+    base.scale(1.0 - 0.06 * sp.grain + 0.12 * sp.grain * pores)
 }
 
 fn put(buf: &mut [u8], w: usize, x: usize, y: usize, c: Rgb) {
@@ -109,7 +158,16 @@ fn put(buf: &mut [u8], w: usize, x: usize, y: usize, c: Rgb) {
 
 /// Generates the full board image: a mahogany frame of `border` pixels around
 /// 8x8 inlaid squares of `sq` pixels (maple and walnut).
-pub fn board_texture(sq: u32, border: u32) -> Texture2D {
+pub fn board_texture(sq: u32, border: u32, theme: BoardTheme) -> Texture2D {
+    let (light_sp, dark_sp, frame_sp) = match theme {
+        BoardTheme::Walnut => (&MAPLE, &WALNUT, &MAHOGANY),
+        BoardTheme::Maple => (&PALE_MAPLE, &CHERRY, &TEAK),
+    };
+    let seam = if theme == BoardTheme::Maple {
+        0.93
+    } else {
+        0.82
+    };
     let inner = sq * 8;
     let size = inner + 2 * border;
     let w = size as usize;
@@ -129,7 +187,7 @@ pub fn board_texture(sq: u32, border: u32) -> Texture2D {
                 let (file, row) = (lx / sq, ly / sq);
                 let light = (file + row) % 2 == 0;
                 let seed = 17 + file * 31 + row * 7;
-                let sp = if light { &MAPLE } else { &WALNUT };
+                let sp = if light { light_sp } else { dark_sp };
                 // Grain runs vertically; each square has its own offset.
                 let mut c = wood(
                     sp,
@@ -142,7 +200,7 @@ pub fn board_texture(sq: u32, border: u32) -> Texture2D {
                 let (px, py) = (lx % sq, ly % sq);
                 let edge = px.min(py).min(sq - 1 - px).min(sq - 1 - py);
                 if edge == 0 {
-                    c = c.scale(0.82);
+                    c = c.scale(seam);
                 }
                 // Varnish: a soft light sheen from the top-left.
                 let sheen = 1.0 + 0.06 * (1.0 - (fx + fy) / (2.0 * s));
@@ -154,7 +212,7 @@ pub fn board_texture(sq: u32, border: u32) -> Texture2D {
                 let horizontal = dy < dx;
                 let (u, v) = if horizontal { (fy, fx) } else { (fx, fy) };
                 let seed = if horizontal { 3 } else { 5 };
-                let mut c = wood(&MAHOGANY, u * 1.3, v, scale, seed);
+                let mut c = wood(frame_sp, u * 1.3, v, scale, seed);
                 // Bevel: outer and inner edges catch light / shadow.
                 let d = dx.min(dy); // distance to the outer edge
                 let inner_d = b - d; // distance to the playing area
