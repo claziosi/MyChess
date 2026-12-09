@@ -5,7 +5,9 @@
 mod assets;
 mod clock;
 mod external;
+mod icons;
 mod opponents;
+mod panel;
 mod review_ui;
 mod series;
 mod training;
@@ -21,11 +23,13 @@ use clock::{format_time, Clock, TimeControl, TIME_CONTROLS};
 use external::{ExtStats, Score, SfStrength, SharedEngine, Source, UciEngine};
 use macroquad::prelude::*;
 use opponents::OPPONENTS;
+use panel::Tab;
 use series::{Outcome, Record, Series, SERIES_LENGTHS};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use ui::*;
+use wood::BoardTheme;
 
 const MOVE_ANIM_SECS: f64 = 0.22;
 /// Custom time control steps: base minutes and increment seconds.
@@ -33,10 +37,6 @@ const CUSTOM_BASES: [u32; 16] = [1, 2, 3, 4, 5, 7, 10, 12, 15, 20, 25, 30, 45, 6
 const CUSTOM_INCS: [u32; 12] = [0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 45, 60];
 /// Engine matches: pause between two games of a series.
 const AUTO_NEXT_SECS: f64 = 4.0;
-/// Portrait layout: height (in text units) of the status + moves block and
-/// of the button grid under the board.
-const PORTRAIT_INFO_UNITS: f32 = 3.6;
-const PORTRAIT_BUTTONS_UNITS: f32 = 8.6;
 
 // ----- state -----------------------------------------------------------------
 
@@ -48,7 +48,6 @@ enum Mode {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
-    NewGame,
     Undo,
     Resign,
     ToggleMode,
@@ -67,6 +66,25 @@ enum Action {
     OpenTraining,
     /// Game review (score out of 100, errors, better moves).
     OpenReview,
+    /// Toolbar tab.
+    Tab(Tab),
+    /// Game tab: moves (false) or information (true).
+    InfoTab(bool),
+    /// Replays the game move by move (or pauses the replay).
+    ToggleReplay,
+    /// Setup screen at the opponent choice.
+    OpenSetupRival,
+    /// Setup screen for an engine match (MyChess plays for the player).
+    OpenEngineMatch,
+    /// Same opponent and settings, new series.
+    Rematch,
+    /// A game between two people on this device.
+    TwoPlayers,
+    SetPieces(PieceSet),
+    SetBoard(BoardTheme),
+    SetFlipped(bool),
+    /// Resigns the game in progress and opens its analysis.
+    ResignAndReview,
 }
 
 /// Who the human plays against.
@@ -228,6 +246,15 @@ struct App {
     use_nnue: bool,
     /// Game review, when open.
     review: Option<review_ui::ReviewState>,
+    /// Toolbar tab shown in the panel.
+    tab: Tab,
+    /// Game tab: information instead of the moves.
+    info_tab: bool,
+    /// The game is being replayed: time of the last step.
+    replay: Option<f64>,
+    board_theme: BoardTheme,
+    /// First row of the move list when scrolled by hand.
+    move_scroll: Option<usize>,
 }
 
 /// Graphics resources that depend on the screen size.
@@ -235,20 +262,20 @@ struct Gfx {
     fonts: Fonts,
     art: PieceArt,
     portraits: Portraits,
-    board: Option<(u32, u32, Texture2D)>,
+    board: Option<(u32, u32, BoardTheme, Texture2D)>,
     backdrop: Option<(u32, u32, Texture2D)>,
 }
 
 impl Gfx {
-    fn board(&mut self, sq: u32, border: u32) -> &Texture2D {
+    fn board(&mut self, sq: u32, border: u32, theme: BoardTheme) -> &Texture2D {
         let stale = self
             .board
             .as_ref()
-            .is_none_or(|(s, b, _)| *s != sq || *b != border);
+            .is_none_or(|(s, b, t, _)| *s != sq || *b != border || *t != theme);
         if stale {
-            self.board = Some((sq, border, wood::board_texture(sq, border)));
+            self.board = Some((sq, border, theme, wood::board_texture(sq, border, theme)));
         }
-        &self.board.as_ref().unwrap().2
+        &self.board.as_ref().unwrap().3
     }
 
     fn backdrop(&mut self, w: u32, h: u32) -> &Texture2D {
@@ -262,14 +289,6 @@ impl Gfx {
         &self.backdrop.as_ref().unwrap().2
     }
 }
-
-/// Landscape side panel proportions, in units (see `draw_panels`).
-const PANEL_STRIP_UNITS: f32 = 3.0;
-const PANEL_NAV_UNITS: f32 = 1.6;
-const PANEL_BUTTON_UNITS: f32 = 1.9;
-const PANEL_BUTTON_GAP: f32 = 0.45;
-/// Room kept for at least a few moves of the score sheet.
-const PANEL_MIN_MOVES_UNITS: f32 = 4.0;
 
 /// Screen geometry computed every frame (handles rotation and resizing).
 #[derive(Clone, Copy)]
@@ -294,19 +313,23 @@ impl Layout {
         let (w, h) = (screen_width(), screen_height());
         let m = (w.min(h) * 0.025).max(8.0);
         if w > h * 1.1 {
-            // Landscape: board on the left, panel on the right.
-            let panel_w = (w * 0.36).clamp(260.0, 620.0);
+            // Landscape: players above and below the board on the left, the
+            // panel with its toolbar on the right.
+            let panel_w = (w * 0.34).clamp(300.0, 600.0);
+            let unit = (panel_w / 22.0).clamp(12.0, 22.0).round();
+            let strip_h = (unit * 2.9).min(h * 0.075).round();
+            let gap = (m * 0.4).round();
             let avail_w = w - panel_w - 3.0 * m;
-            let avail_h = h - 2.0 * m;
+            let avail_h = h - 2.0 * m - 2.0 * (strip_h + gap);
             let total = avail_w.min(avail_h);
             let sq = (total / (8.0 + 2.0 * 0.42)).floor();
             let border = (sq * 0.42).floor();
             let size = 8.0 * sq + 2.0 * border;
             let bx = (m + (avail_w - size) / 2.0).floor();
-            let by = ((h - size) / 2.0).floor();
+            let column = size + 2.0 * (strip_h + gap);
+            let top = ((h - column) / 2.0).floor();
+            let by = top + strip_h + gap;
             let panel = Rect::new(w - panel_w - m, m, panel_w, h - 2.0 * m);
-            let unit = (panel_w / 22.0).clamp(12.0, 22.0).round();
-            let strip_h = unit * PANEL_STRIP_UNITS;
             Layout {
                 portrait: false,
                 board_x: bx + border,
@@ -315,20 +338,15 @@ impl Layout {
                 border,
                 unit,
                 panel,
-                top_strip: Rect::new(
-                    panel.x + unit,
-                    panel.y + unit * 4.2,
-                    panel.w - 2.0 * unit,
-                    strip_h,
-                ),
-                bottom_strip: Rect::new(panel.x + unit, 0.0, panel.w - 2.0 * unit, strip_h),
+                top_strip: Rect::new(bx, top, size, strip_h),
+                bottom_strip: Rect::new(bx, by + size + gap, size, strip_h),
             }
         } else {
             // Portrait (phones): strips above/below the board, panel underneath.
             let unit = (w.min(h * 0.6) / 24.0).clamp(13.0, 34.0).round();
             let strip_h = unit * 2.6;
             let safe_top = m * 2.5; // room for status bars / notches
-            let below = PORTRAIT_INFO_UNITS * unit + PORTRAIT_BUTTONS_UNITS * unit;
+            let below = panel::PORTRAIT_PANEL_UNITS * unit;
             let gap = m * 0.6;
             let avail_w = w - 2.0 * m;
             let avail_h = h - safe_top - 2.0 * strip_h - below - 4.0 * gap - m;
@@ -346,7 +364,9 @@ impl Layout {
             let top_strip = Rect::new(bx, top, size, strip_h);
             let bottom_strip = Rect::new(bx, by + size + gap, size, strip_h);
             let py = bottom_strip.y + strip_h + gap;
-            let panel = Rect::new(bx, py, size, below);
+            // The panel may be wider than the board on narrow-ish screens.
+            let pw = size.max((w - 2.0 * m).min(unit * 30.0));
+            let panel = Rect::new(((w - pw) / 2.0).floor(), py, pw, below);
             Layout {
                 portrait: true,
                 board_x: bx + border,
@@ -503,6 +523,11 @@ impl App {
             },
             use_nnue: false,
             review: None,
+            tab: Tab::Game,
+            info_tab: false,
+            replay: None,
+            board_theme: BoardTheme::Walnut,
+            move_scroll: None,
         }
     }
 
@@ -713,6 +738,16 @@ impl App {
             self.nnue = Some((net, generation));
             self.toast = Some((format!("Réseau NNUE : génération {generation} prête"), now));
         }
+        // Replay: one move per step until the live position.
+        if let Some(t) = self.replay {
+            if self.view.is_none() {
+                self.replay = None;
+            } else if now - t >= panel::REPLAY_SECS {
+                let p = self.view.unwrap_or(0);
+                self.set_view(p + 1);
+                self.replay = self.view.is_some().then_some(now);
+            }
+        }
         if self.toast.as_ref().is_some_and(|(_, t)| now - t > 5.0) {
             self.toast = None;
         }
@@ -763,6 +798,7 @@ impl App {
     fn set_view(&mut self, ply: usize) {
         let n = self.game.ply_count();
         self.view = (ply < n).then_some(ply);
+        self.move_scroll = None;
         self.reset_selection();
     }
 
@@ -799,7 +835,6 @@ impl App {
 
     fn apply(&mut self, action: Action) {
         match action {
-            Action::NewGame => self.new_game(),
             Action::Undo => self.undo(),
             Action::Resign => {
                 if !self.is_over() {
@@ -816,8 +851,63 @@ impl App {
                 self.ai = None;
             }
             Action::OpenTraining => self.training_open = true,
-            Action::OpenReview => self.open_review(),
-            Action::ViewStart => self.set_view(0),
+            Action::OpenReview => {
+                self.open_review();
+                self.tab = Tab::Analysis;
+            }
+            Action::ResignAndReview => {
+                self.apply(Action::Resign);
+                self.result_dismissed = true;
+                self.open_review();
+            }
+            Action::Tab(t) => self.tab = t,
+            Action::InfoTab(on) => self.info_tab = on,
+            Action::ToggleReplay => {
+                if self.replay.is_some() {
+                    self.replay = None;
+                } else if self.game.ply_count() > 0 {
+                    // From the shown position, or from the start when the
+                    // live position is shown.
+                    if self.view.is_none() {
+                        self.set_view(0);
+                    }
+                    self.replay = Some(get_time());
+                }
+            }
+            Action::OpenSetupRival => {
+                self.apply(Action::OpenSetup);
+                if let Some(s) = self.setup.as_mut() {
+                    s.step = 0;
+                    s.autoplay = false;
+                }
+            }
+            Action::OpenEngineMatch => {
+                self.apply(Action::OpenSetup);
+                if let Some(s) = self.setup.as_mut() {
+                    s.step = 0;
+                    s.autoplay = true;
+                }
+            }
+            Action::Rematch => {
+                if self.mode == Mode::VsComputer {
+                    self.series = Series::new(self.series.length);
+                }
+                self.new_game();
+                self.tab = Tab::Game;
+            }
+            Action::TwoPlayers => {
+                self.autoplay = false;
+                self.mode = Mode::TwoPlayers;
+                self.new_game();
+                self.tab = Tab::Game;
+            }
+            Action::SetPieces(p) => self.piece_set = p,
+            Action::SetBoard(b) => self.board_theme = b,
+            Action::SetFlipped(f) => self.flipped = f,
+            Action::ViewStart => {
+                self.replay = None;
+                self.set_view(0)
+            }
             Action::ViewPrev => {
                 let cur = self.view.unwrap_or(self.game.ply_count());
                 self.set_view(cur.saturating_sub(1));
@@ -827,10 +917,17 @@ impl App {
                     self.set_view(p + 1);
                 }
             }
-            Action::ViewEnd => self.set_view(usize::MAX),
-            Action::ViewPly(p) => self.set_view(p),
+            Action::ViewEnd => {
+                self.replay = None;
+                self.set_view(usize::MAX)
+            }
+            Action::ViewPly(p) => {
+                self.replay = None;
+                self.set_view(p)
+            }
             Action::ToggleMode => {
                 self.autoplay = false;
+                self.tab = Tab::Game;
                 self.mode = match self.mode {
                     Mode::VsComputer => Mode::TwoPlayers,
                     Mode::TwoPlayers => Mode::VsComputer,
@@ -866,7 +963,13 @@ impl App {
             c.moved(pos.side_to_move(), get_time());
         }
         self.view = None;
+        self.replay = None;
+        self.move_scroll = None;
         self.anim = None;
+        // A new move makes a finished analysis out of date.
+        if self.review.is_some() {
+            self.review = None;
+        }
         if animate {
             if let Some(p) = pos.piece_at(m.from) {
                 let mut slides = vec![(p, m.from, m.to)];
@@ -1172,7 +1275,9 @@ impl App {
     fn draw_board(&self, l: &Layout, gfx: &mut Gfx) {
         let br = l.board_rect();
         soft_shadow(br, l.sq * 0.08, l.sq * 0.35, vec2(0.0, l.sq * 0.12), 0.55);
-        let tex = gfx.board(l.sq as u32, l.border as u32).clone();
+        let tex = gfx
+            .board(l.sq as u32, l.border as u32, self.board_theme)
+            .clone();
         draw_texture(&tex, br.x, br.y, WHITE);
 
         // Coordinates engraved in the frame.
@@ -1768,411 +1873,6 @@ impl App {
                     ..Default::default()
                 },
             );
-        }
-    }
-
-    fn move_rows(&self) -> Vec<(usize, String, String)> {
-        self.game
-            .san_history()
-            .chunks(2)
-            .enumerate()
-            .map(|(i, c)| {
-                let black = c.get(1).map(|m| french_san(m)).unwrap_or_default();
-                (i + 1, french_san(&c[0]), black)
-            })
-            .collect()
-    }
-
-    fn buttons(&self) -> Vec<(String, Action, bool)> {
-        let primary = if self.mode == Mode::VsComputer {
-            "Nouvelle série…"
-        } else {
-            "Nouvelle partie"
-        };
-        let mut b = vec![
-            (
-                primary.to_string(),
-                if self.mode == Mode::VsComputer {
-                    Action::OpenSetup
-                } else {
-                    Action::NewGame
-                },
-                true,
-            ),
-            if self.autoplay {
-                ("Prendre la main".to_string(), Action::TakeOver, false)
-            } else {
-                ("Annuler le coup".to_string(), Action::Undo, false)
-            },
-            ("Abandonner".to_string(), Action::Resign, false),
-            (
-                match self.mode {
-                    Mode::VsComputer => "Mode : ordinateur".to_string(),
-                    Mode::TwoPlayers => "Mode : 2 joueurs".to_string(),
-                },
-                Action::ToggleMode,
-                false,
-            ),
-            (
-                format!("Pièces : {}", self.piece_set.label()),
-                Action::TogglePieces,
-                false,
-            ),
-            ("Tourner le plateau".to_string(), Action::Flip, false),
-        ];
-        if self.can_review() {
-            b.push(("Analyser la partie".to_string(), Action::OpenReview, false));
-        }
-        if series::save_dir().is_some() {
-            b.push(("Sauver en PGN".to_string(), Action::SavePgn, false));
-        }
-        if DESKTOP && training::dir().is_some() {
-            let label = if self.training.is_running() {
-                "Entraînement (en cours)"
-            } else {
-                "Entraînement NNUE…"
-            };
-            b.push((label.to_string(), Action::OpenTraining, false));
-        }
-        b
-    }
-
-    fn draw_buttons(&self, area: Rect, cols: usize, l: &Layout, gfx: &Gfx) -> Option<Action> {
-        let list = self.buttons();
-        // The primary button spans a full row.
-        let rows = 1 + (list.len() - 1).div_ceil(cols);
-        let gap = l.unit * PANEL_BUTTON_GAP;
-        let bh = ((area.h - gap * (rows as f32 - 1.0)) / rows as f32).min(l.unit * 2.6);
-        let top = area.y + area.h - (bh * rows as f32 + gap * (rows as f32 - 1.0));
-        let bw = (area.w - gap * (cols as f32 - 1.0)) / cols as f32;
-        // One font size for all secondary buttons, so the grid looks even.
-        let size = list
-            .iter()
-            .skip(1)
-            .map(|(label, _, _)| fit_size(label, &gfx.fonts.regular, l.unit * 0.95, bw * 0.88))
-            .fold(l.unit * 0.95, f32::min);
-        let mut clicked = None;
-        for (i, (label, action, primary)) in list.iter().enumerate() {
-            let r = if i == 0 {
-                Rect::new(area.x, top, area.w, bh)
-            } else {
-                let j = i - 1;
-                Rect::new(
-                    area.x + (j % cols) as f32 * (bw + gap),
-                    top + (1 + j / cols) as f32 * (bh + gap),
-                    bw,
-                    bh,
-                )
-            };
-            let font = if *primary {
-                &gfx.fonts.bold
-            } else {
-                &gfx.fonts.regular
-            };
-            let sz = if *primary { l.unit * 1.0 } else { size };
-            if button(r, label, font, sz, *primary) {
-                clicked = Some(*action);
-            }
-        }
-        clicked
-    }
-
-    /// Move list; clicking a move shows the position after it. Returns the
-    /// clicked ply.
-    fn draw_moves(&self, area: Rect, l: &Layout, gfx: &Gfx) -> Option<usize> {
-        let rows = self.move_rows();
-        let size = (l.unit * 0.92).round();
-        let line = size * 1.5;
-        // A wide panel shows the moves in two columns, like a score sheet.
-        let blocks = if area.w > l.unit * 18.0 { 2 } else { 1 };
-        let gap = l.unit * 1.2;
-        let block_w = (area.w - gap * (blocks as f32 - 1.0)) / blocks as f32;
-        let per_block = ((area.h / line).floor() as usize).max(1);
-        let fit = per_block * blocks;
-        let total = self.game.ply_count();
-        // The highlighted ply: the one reviewed, or the last one played.
-        let current = self.view.unwrap_or(total);
-        let focus_row = current.saturating_sub(1) / 2;
-        let start = if rows.len() <= fit {
-            0
-        } else {
-            (focus_row + 1).saturating_sub(fit).min(rows.len() - fit)
-        };
-        let mouse = Vec2::from(mouse_position());
-        let released = is_mouse_button_released(MouseButton::Left);
-        let mut clicked = None;
-        for (i, (n, w, b)) in rows[start..].iter().enumerate().take(fit) {
-            let (blk, row) = (i / per_block, i % per_block);
-            let bx = area.x + blk as f32 * (block_w + gap);
-            let col_n = bx;
-            let col_w = bx + block_w * 0.2;
-            let col_b = bx + block_w * 0.6;
-            let y = area.y + line * (row as f32 + 0.75);
-            if row % 2 == 0 {
-                draw_rectangle(
-                    bx - l.unit * 0.3,
-                    y - size * 1.05,
-                    block_w + l.unit * 0.6,
-                    line,
-                    Color::new(1.0, 0.95, 0.85, 0.03),
-                );
-            }
-            text(&format!("{n}."), col_n, y, &gfx.fonts.regular, size, MUTED);
-            for (k, (san, x, x_end)) in [(w, col_w, col_b), (b, col_b, bx + block_w)]
-                .into_iter()
-                .enumerate()
-            {
-                if san.is_empty() {
-                    continue;
-                }
-                let ply = (n - 1) * 2 + k + 1;
-                let hit = Rect::new(x - l.unit * 0.3, y - size * 1.05, x_end - x, line);
-                if ply == current && current > 0 {
-                    rounded_rect(hit, l.unit * 0.3, Color::new(0.85, 0.70, 0.42, 0.18));
-                }
-                let color = if ply == current { BRASS } else { IVORY };
-                text(san, x, y, &gfx.fonts.bold, size, color);
-                if released && hit.contains(mouse) {
-                    clicked = Some(ply);
-                }
-            }
-        }
-        if rows.is_empty() {
-            text(
-                "Les coups joués s'afficheront ici.",
-                area.x,
-                area.y + line * 0.75,
-                &gfx.fonts.regular,
-                size,
-                MUTED,
-            );
-        }
-        clicked
-    }
-
-    /// The four review buttons: start, back, forward, live position.
-    fn draw_nav(&self, r: Rect, l: &Layout, gfx: &Gfx) -> Option<Action> {
-        let gap = l.unit * 0.4;
-        let bw = (r.w - 3.0 * gap) / 4.0;
-        let mut out = None;
-        for (k, (label, action)) in [
-            ("«", Action::ViewStart),
-            ("‹", Action::ViewPrev),
-            ("›", Action::ViewNext),
-            ("»", Action::ViewEnd),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let b = Rect::new(r.x + k as f32 * (bw + gap), r.y, bw, r.h);
-            if button(b, label, &gfx.fonts.bold, r.h * 0.62, false) {
-                out = Some(action);
-            }
-        }
-        out
-    }
-
-    /// Draws everything around the board. Returns the clicked action, if any.
-    fn draw_panels(&self, l: &Layout, gfx: &mut Gfx) -> Option<Action> {
-        let bottom_side = if self.flipped {
-            Side::Black
-        } else {
-            Side::White
-        };
-        let top_side = bottom_side.opposite();
-        let u = l.unit;
-
-        if l.portrait {
-            self.draw_strip(l.top_strip, top_side, l, gfx);
-            self.draw_strip(l.bottom_strip, bottom_side, l, gfx);
-            let p = l.panel;
-            // Status line and the latest moves.
-            let (status, color) = self.status_text();
-            let ssize = fit_size(&status, &gfx.fonts.bold, u * 1.1, p.w);
-            text_in(
-                &status,
-                Rect::new(p.x, p.y, p.w, u * 1.8),
-                &gfx.fonts.bold,
-                ssize,
-                color,
-                true,
-            );
-            let recent: Vec<String> = self
-                .move_rows()
-                .iter()
-                .map(|(n, w, b)| format!("{n}. {w} {b}"))
-                .collect();
-            // Review arrows on both ends of the line of recent moves.
-            let nav_w = u * 2.2;
-            let line_y = p.y + u * 1.75;
-            let mut nav = None;
-            let back = Rect::new(p.x, line_y, nav_w, u * 1.5);
-            let fwd = Rect::new(p.x + p.w - nav_w, line_y, nav_w, u * 1.5);
-            if button(back, "‹", &gfx.fonts.bold, u * 1.2, false) {
-                nav = Some(Action::ViewPrev);
-            }
-            if button(fwd, "›", &gfx.fonts.bold, u * 1.2, false) {
-                nav = Some(Action::ViewNext);
-            }
-            let room = p.w - 2.0 * nav_w - u;
-            let mut line = String::new();
-            for m in recent.iter().rev() {
-                let candidate = if line.is_empty() {
-                    m.clone()
-                } else {
-                    format!("{m}   {line}")
-                };
-                if text_width(&candidate, &gfx.fonts.regular, u * 0.85) > room {
-                    break;
-                }
-                line = candidate;
-            }
-            text_in(
-                &line,
-                Rect::new(p.x + nav_w, line_y, p.w - 2.0 * nav_w, u * 1.5),
-                &gfx.fonts.regular,
-                u * 0.85,
-                MUTED,
-                true,
-            );
-            let area = Rect::new(
-                p.x,
-                p.y + u * PORTRAIT_INFO_UNITS,
-                p.w,
-                u * PORTRAIT_BUTTONS_UNITS,
-            );
-            self.draw_buttons(area, 3, l, gfx).or(nav)
-        } else {
-            let p = l.panel;
-            // Everything in the panel scales with one unit, chosen so the
-            // whole column (title, both players, status, review buttons,
-            // engine stats, a few moves, buttons) fits the panel's height:
-            // short windows get a smaller, still proportioned, panel instead
-            // of overlapping blocks.
-            let n_buttons = self.buttons().len();
-            let stats_units = if self.mode == Mode::VsComputer {
-                self.stats_units() + 0.5
-            } else {
-                0.0
-            };
-            let (status, color) = self.status_text();
-            let status_lines = wrap(&status, &gfx.fonts.bold, (u * 1.0).round(), p.w - 2.0 * u)
-                .len()
-                .max(1) as f32;
-            let need_for = |cols: usize| {
-                let rows = (1 + (n_buttons - 1).div_ceil(cols)) as f32;
-                2.0 // panel padding
-                    + 3.1 // title and rule
-                    + 2.0 * PANEL_STRIP_UNITS
-                    + 0.7
-                    + 1.0 * (0.45 + 1.3 * status_lines)
-                    + PANEL_NAV_UNITS
-                    + 0.5
-                    + stats_units
-                    + PANEL_MIN_MOVES_UNITS
-                    + 0.7
-                    + 1.0
-                    + rows * PANEL_BUTTON_UNITS
-                    + (rows - 1.0) * PANEL_BUTTON_GAP
-            };
-            let fit = |cols: usize| (l.unit.min(p.h / need_for(cols))).floor().max(8.0);
-            // Two or three columns of buttons: whichever gives the larger
-            // button labels (three columns leave more room for the moves).
-            let labels: Vec<String> = self.buttons().into_iter().skip(1).map(|b| b.0).collect();
-            let label_size = |cols: usize| {
-                let u = fit(cols);
-                let gap = u * PANEL_BUTTON_GAP;
-                let bw = (p.w - 2.0 * u - gap * (cols as f32 - 1.0)) / cols as f32;
-                let size = labels
-                    .iter()
-                    .map(|t| fit_size(t, &gfx.fonts.regular, u * 0.95, bw * 0.88))
-                    .fold(u * 0.95, f32::min);
-                (u, size)
-            };
-            let ((u2, s2), (u3, s3)) = (label_size(2), label_size(3));
-            let (u, btn_cols) = if s3 >= s2 * 0.97 { (u3, 3) } else { (u2, 2) };
-            let strip_h = (u * PANEL_STRIP_UNITS).round();
-            let lu = Layout { unit: u, ..*l };
-            let l = &lu;
-
-            soft_shadow(p, u, u * 1.2, vec2(0.0, u * 0.4), 0.45);
-            rounded_rect(p, u * 0.8, PANEL_BG);
-            rounded_outline(p, u * 0.8, 1.0, Color::new(0.85, 0.70, 0.42, 0.18));
-            let inner = Rect::new(p.x + u, p.y + u, p.w - 2.0 * u, p.h - 2.0 * u);
-
-            // Title.
-            let tsize = (u * 1.4).round();
-            text_in(
-                "MyChess",
-                Rect::new(inner.x, inner.y, inner.w, u * 2.0),
-                &gfx.fonts.title,
-                tsize,
-                BRASS,
-                true,
-            );
-            let rule_y = inner.y + u * 2.3;
-            draw_line(
-                inner.x + inner.w * 0.25,
-                rule_y,
-                inner.x + inner.w * 0.75,
-                rule_y,
-                1.0,
-                BRASS_SOFT,
-            );
-
-            let top_strip = Rect::new(inner.x, rule_y + u * 0.8, inner.w, strip_h);
-            self.draw_strip(top_strip, top_side, l, gfx);
-
-            // Buttons at the bottom, bottom player strip right above them.
-            let rows = 1 + (n_buttons - 1).div_ceil(btn_cols);
-            let btn_h =
-                (u * PANEL_BUTTON_UNITS) * rows as f32 + u * PANEL_BUTTON_GAP * (rows as f32 - 1.0);
-            let btn_area = Rect::new(inner.x, inner.y + inner.h - btn_h, inner.w, btn_h);
-            let bottom_strip = Rect::new(inner.x, btn_area.y - u * 1.0 - strip_h, inner.w, strip_h);
-            self.draw_strip(bottom_strip, bottom_side, l, gfx);
-
-            // Status and move list between the strips.
-            let mid_top = top_strip.y + strip_h + u * 0.7;
-            let ssize = (u * 1.0).round();
-            let lines = wrap(&status, &gfx.fonts.bold, ssize, inner.w);
-            let mut y = mid_top + ssize;
-            for line in &lines {
-                text(line, inner.x, y, &gfx.fonts.bold, ssize, color);
-                y += ssize * 1.3;
-            }
-            let nav_r = Rect::new(inner.x, y - ssize * 0.55, inner.w, u * PANEL_NAV_UNITS);
-            let nav = self.draw_nav(nav_r, l, gfx);
-            let mut list_top = nav_r.y + nav_r.h + u * 0.5;
-            if self.mode == Mode::VsComputer {
-                let card = Rect::new(inner.x, list_top, inner.w, u * self.stats_units());
-                self.draw_stats(card, l, gfx);
-                list_top = card.y + card.h + u * 0.5;
-            }
-            let list = Rect::new(
-                inner.x,
-                list_top,
-                inner.w,
-                bottom_strip.y - u * 0.7 - list_top,
-            );
-            let mut picked = None;
-            if list.h > u * 1.5 {
-                draw_line(
-                    inner.x,
-                    list.y,
-                    inner.x + inner.w,
-                    list.y,
-                    1.0,
-                    Color::new(0.85, 0.70, 0.42, 0.15),
-                );
-                picked = self.draw_moves(
-                    Rect::new(list.x, list.y + u * 0.4, list.w, list.h - u * 0.4),
-                    l,
-                    gfx,
-                );
-            }
-            self.draw_buttons(btn_area, btn_cols, l, gfx)
-                .or(nav)
-                .or(picked.map(Action::ViewPly))
         }
     }
 
@@ -3220,7 +2920,7 @@ impl App {
                     0 if vs => self.next_game(),
                     0 => self.new_game(),
                     1 => self.result_dismissed = true,
-                    3 => self.open_review(),
+                    3 => self.apply(Action::OpenReview),
                     _ => self.save_pgn(),
                 }
                 return true;
@@ -3338,7 +3038,37 @@ async fn main() {
         for m in moves.split_whitespace() {
             let _ = app.game.play_uci(m);
         }
-        app.open_review();
+        app.apply(Action::OpenReview);
+        if std::env::var("MYCHESS_REVIEW_START").is_ok() {
+            app.start_review();
+        }
+    }
+    // Development aids for screenshots: MYCHESS_MOVES="e2e4 e7e5 ..." plays
+    // moves in the current game; MYCHESS_TAB, MYCHESS_BOARD, MYCHESS_PIECES
+    // pick the tab, board and piece set.
+    if let Ok(moves) = std::env::var("MYCHESS_MOVES") {
+        for m in moves.split_whitespace() {
+            let _ = app.game.play_uci(m);
+        }
+    }
+    if let Ok(t) = std::env::var("MYCHESS_TAB") {
+        app.tab = match t.as_str() {
+            "new" => Tab::New,
+            "analysis" => Tab::Analysis,
+            "games" => Tab::Games,
+            "settings" => Tab::Settings,
+            "infos" => {
+                app.info_tab = true;
+                Tab::Game
+            }
+            _ => Tab::Game,
+        };
+    }
+    if std::env::var("MYCHESS_BOARD").is_ok_and(|b| b == "maple") {
+        app.board_theme = BoardTheme::Maple;
+    }
+    if std::env::var("MYCHESS_PIECES").is_ok_and(|p| p == "staunton") {
+        app.piece_set = PieceSet::Staunton;
     }
     let mut gfx = Gfx {
         fonts: Fonts::load(),
@@ -3364,7 +3094,7 @@ async fn main() {
 
         app.tick();
         app.update_review();
-        let overlay_open = app.review_open()
+        let overlay_open = (app.tab == Tab::Analysis && app.review_open())
             || app.setup.is_some()
             || app.training_open
             || app.promotion.is_some()
@@ -3375,19 +3105,20 @@ async fn main() {
         app.update_ai();
 
         app.draw_board(&layout, &mut gfx);
-        let reviewing = app.review_ready();
-        let action = if reviewing {
+        let reviewing = app.tab == Tab::Analysis && app.review_ready();
+        if reviewing {
             app.draw_review_marks(&layout, &gfx);
-            app.draw_review_panel(&layout, &gfx)
-        } else {
-            app.draw_panels(&layout, &mut gfx)
-        };
+        }
+        let action = app.draw_panels(&layout, &mut gfx);
         app.draw_promotion(&layout, &mut gfx);
         let setup_was_open = app.setup.is_some() || app.training_open;
-        let consumed = !setup_was_open
-            && (app.draw_review_overlay(&layout, &gfx) || app.draw_result(&layout, &gfx));
+        let consumed = !setup_was_open && app.draw_result(&layout, &gfx);
         app.draw_setup(&layout, &mut gfx);
         app.draw_training(&layout, &gfx);
+        if setup_was_open {
+            icons::clear_tooltip();
+        }
+        icons::draw_tooltip(&gfx.fonts.regular, layout.unit);
         app.draw_toast(&layout, &gfx);
         if let Some(a) = action.filter(|_| app.promotion.is_none() && !consumed && !setup_was_open)
         {

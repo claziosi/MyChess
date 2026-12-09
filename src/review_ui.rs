@@ -5,6 +5,7 @@
 //! the better moves (shown with an arrow on the board).
 
 use super::*;
+use crate::icons::{nav_button, Icon};
 use chess_engine::review::{self, Eval, MoveClass, PosEval, Review};
 use chess_engine::{Limits, Position};
 use std::sync::atomic::AtomicUsize;
@@ -261,7 +262,7 @@ impl App {
         matches!(self.review.as_ref().map(|r| &r.phase), Some(Phase::Done(_)))
     }
 
-    fn start_review(&mut self) {
+    pub fn start_review(&mut self) {
         let net = self.engine_net();
         let Some(st) = self.review.as_mut() else {
             return;
@@ -429,61 +430,31 @@ impl App {
         );
     }
 
-    /// Setup card, progress card or error card over the board. Returns true
-    /// if it took the click.
-    pub fn draw_review_overlay(&mut self, l: &Layout, gfx: &Gfx) -> bool {
+    /// The "Analyse" tab before the review is ready: engine and depth
+    /// choice, progress, or an error, inside `area`.
+    pub fn draw_review_setup(&mut self, area: Rect, u: f32, gfx: &Gfx) {
         let sf_ok = self.stockfish_source.is_some();
+        let plies = self.game.ply_count();
         let Some(st) = self.review.as_mut() else {
-            return false;
+            return;
         };
-        if matches!(st.phase, Phase::Done(_)) {
-            return false;
-        }
-        let u = l.unit;
-        let area = l.play_area();
-        draw_rectangle(
-            area.x,
-            area.y,
-            area.w,
-            area.h,
-            Color::new(0.0, 0.0, 0.0, 0.45),
-        );
-        let w = (area.w * 0.9).min(u * 26.0);
-        let h = match st.phase {
-            Phase::Setup => u * 17.5,
-            _ => u * 10.5,
-        };
-        let card = Rect::new(
-            area.x + (area.w - w) / 2.0,
-            area.y + (area.h - h) / 2.0,
-            w,
-            h,
-        );
-        soft_shadow(card, u, u * 1.5, vec2(0.0, u * 0.5), 0.6);
-        rounded_rect(card, u * 0.8, Color::new(0.12, 0.09, 0.07, 0.97));
-        rounded_outline(card, u * 0.8, 1.0, BRASS_SOFT);
-        let pad = u * 1.0;
-        let inner = Rect::new(
-            card.x + pad,
-            card.y + pad,
-            card.w - 2.0 * pad,
-            card.h - 2.0 * pad,
-        );
+        let inner = area;
+        let mut close = false;
+        let mut start = false;
         let title = "Analyse de la partie";
-        let tsize = fit_size(title, &gfx.fonts.title, u * 1.6, inner.w);
+        let tsize = fit_size(title, &gfx.fonts.title, u * 1.4, inner.w);
         text_in(
             title,
             Rect::new(inner.x, inner.y, inner.w, u * 2.0),
             &gfx.fonts.title,
             tsize,
             BRASS,
-            true,
+            false,
         );
-        let mut close = false;
-        let mut start = false;
+        let bh = u * 2.3;
         match &st.phase {
             Phase::Setup => {
-                let mut y = inner.y + u * 2.8;
+                let mut y = inner.y + u * 3.2;
                 text(
                     "Moteur d'analyse",
                     inner.x,
@@ -520,7 +491,7 @@ impl App {
                 };
                 let hs = fit_size(hint, &gfx.fonts.regular, u * 0.85, inner.w);
                 text(hint, inner.x, y, &gfx.fonts.regular, hs, MUTED);
-                y += u * 1.4;
+                y += u * 1.8;
                 text("Profondeur", inner.x, y, &gfx.fonts.bold, u * 0.95, IVORY);
                 y += u * 0.6;
                 let cw3 = (inner.w - u * 1.2) / 3.0;
@@ -531,7 +502,7 @@ impl App {
                     }
                 }
                 y += u * 3.0;
-                let secs = (self.game.ply_count() + 1) as f64 * st.depth.millis() as f64 / 1000.0;
+                let secs = (plies + 1) as f64 * st.depth.millis() as f64 / 1000.0;
                 let est = if secs < 60.0 {
                     format!("Durée estimée : {} s", secs.ceil())
                 } else {
@@ -542,22 +513,12 @@ impl App {
                     )
                 };
                 text(&est, inner.x, y, &gfx.fonts.regular, u * 0.85, MUTED);
-                let by = card.y + card.h - pad - u * 2.3;
-                let bw = (inner.w - u * 0.6) / 2.0;
+                let by = (y + u * 1.2).min(inner.y + inner.h - bh);
                 if button(
-                    Rect::new(inner.x, by, bw, u * 2.3),
-                    "Annuler",
-                    &gfx.fonts.regular,
-                    u * 0.95,
-                    false,
-                ) {
-                    close = true;
-                }
-                if button(
-                    Rect::new(inner.x + bw + u * 0.6, by, bw, u * 2.3),
+                    Rect::new(inner.x, by, inner.w, bh),
                     "Lancer l'analyse",
                     &gfx.fonts.bold,
-                    u * 0.95,
+                    u * 1.0,
                     true,
                 ) {
                     start = true;
@@ -572,15 +533,15 @@ impl App {
                     job.total
                 );
                 let size = fit_size(&line, &gfx.fonts.regular, u * 0.9, inner.w);
-                text_in(
+                text(
                     &line,
-                    Rect::new(inner.x, inner.y + u * 2.4, inner.w, u * 1.4),
+                    inner.x,
+                    inner.y + u * 3.4,
                     &gfx.fonts.regular,
                     size,
                     IVORY,
-                    true,
                 );
-                let bar = Rect::new(inner.x, inner.y + u * 4.2, inner.w, u * 0.7);
+                let bar = Rect::new(inner.x, inner.y + u * 4.4, inner.w, u * 0.7);
                 rounded_rect(bar, bar.h / 2.0, Color::new(1.0, 1.0, 1.0, 0.08));
                 let f = done as f32 / job.total.max(1) as f32;
                 if f > 0.0 {
@@ -590,10 +551,8 @@ impl App {
                         BRASS,
                     );
                 }
-                let by = card.y + card.h - pad - u * 2.3;
-                let bw = inner.w * 0.5;
                 if button(
-                    Rect::new(inner.x + (inner.w - bw) / 2.0, by, bw, u * 2.3),
+                    Rect::new(inner.x, inner.y + u * 6.0, inner.w, bh),
                     "Annuler",
                     &gfx.fonts.regular,
                     u * 0.95,
@@ -604,25 +563,13 @@ impl App {
             }
             Phase::Failed(msg) => {
                 let lines = wrap(msg, &gfx.fonts.regular, u * 0.9, inner.w);
-                for (k, line) in lines.iter().enumerate().take(3) {
-                    text_in(
-                        line,
-                        Rect::new(
-                            inner.x,
-                            inner.y + u * (2.4 + 1.3 * k as f32),
-                            inner.w,
-                            u * 1.3,
-                        ),
-                        &gfx.fonts.regular,
-                        u * 0.9,
-                        IVORY,
-                        true,
-                    );
+                let mut y = inner.y + u * 3.4;
+                for line in lines.iter().take(4) {
+                    text(line, inner.x, y, &gfx.fonts.regular, u * 0.9, IVORY);
+                    y += u * 1.3;
                 }
-                let by = card.y + card.h - pad - u * 2.3;
-                let bw = inner.w * 0.5;
                 if button(
-                    Rect::new(inner.x + (inner.w - bw) / 2.0, by, bw, u * 2.3),
+                    Rect::new(inner.x, y + u * 0.4, inner.w, bh),
                     "Fermer",
                     &gfx.fonts.regular,
                     u * 0.95,
@@ -635,13 +582,10 @@ impl App {
         }
         if close {
             self.close_review();
-            return true;
         }
         if start {
             self.start_review();
-            return true;
         }
-        is_mouse_button_released(MouseButton::Left)
     }
 
     /// Jumps to the next (or previous) error of either player.
@@ -666,9 +610,16 @@ impl App {
         }
     }
 
-    /// The review panel (in place of the usual panel). Returns an action for
-    /// the main loop (navigation), if any.
-    pub fn draw_review_panel(&mut self, l: &Layout, gfx: &Gfx) -> Option<Action> {
+    /// The finished review in the "Analyse" tab, inside `area`. In portrait
+    /// the scores and the curve take the places of the player strips.
+    /// Returns a navigation action for the main loop, if any.
+    pub fn draw_review_done(
+        &mut self,
+        l: &Layout,
+        area: Rect,
+        u: f32,
+        gfx: &Gfx,
+    ) -> Option<Action> {
         let st = self.review.as_ref()?;
         let Phase::Done(r) = &st.phase else {
             return None;
@@ -679,199 +630,144 @@ impl App {
         let mut action = None;
         let mut close = false;
         let mut jump = None;
+        let inner = area;
+        let nav_h = if l.portrait { u * 2.0 } else { u * 2.3 };
+        let gap = u * 0.4;
+        let buttons_top = inner.y + inner.h - 2.0 * nav_h - gap;
+        let mut y = inner.y;
 
         if l.portrait {
-            let u = l.unit;
-            // Top strip: both scores. Bottom strip: evaluation graph.
             self.draw_scores(l.top_strip, u, r, &st.names, gfx);
             if let Some(p) = draw_curve(l.bottom_strip, r, cur, u) {
                 action = Some(Action::ViewPly(p));
             }
-            let p = l.panel;
-            let nav_h = u * 2.0;
-            let card = Rect::new(p.x, p.y, p.w, p.h - nav_h * 2.0 - u * 0.8);
-            draw_move_card(card, u, mr, self.game.ply_count(), gfx);
-            let gap = u * 0.4;
-            let y1 = p.y + p.h - nav_h * 2.0 - gap;
-            let bw = (p.w - 3.0 * gap) / 4.0;
-            for (k, (label, a)) in [
-                ("«", Action::ViewStart),
-                ("‹", Action::ViewPrev),
-                ("›", Action::ViewNext),
-                ("»", Action::ViewEnd),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if button(
-                    Rect::new(p.x + k as f32 * (bw + gap), y1, bw, nav_h),
-                    label,
-                    &gfx.fonts.bold,
-                    nav_h * 0.62,
-                    false,
-                ) {
-                    action = Some(a);
-                }
-            }
-            let y2 = y1 + nav_h + gap;
-            let bw2 = (p.w - 2.0 * gap) / 3.0;
-            if button(
-                Rect::new(p.x, y2, bw2, nav_h),
-                "Erreur préc.",
-                &gfx.fonts.regular,
-                u * 0.85,
-                false,
-            ) {
-                jump = Some(false);
-            }
-            if button(
-                Rect::new(p.x + bw2 + gap, y2, bw2, nav_h),
-                "Erreur suiv.",
-                &gfx.fonts.bold,
-                u * 0.85,
-                true,
-            ) {
-                jump = Some(true);
-            }
-            if button(
-                Rect::new(p.x + 2.0 * (bw2 + gap), y2, bw2, nav_h),
-                "Fermer",
-                &gfx.fonts.regular,
-                u * 0.85,
-                false,
-            ) {
-                close = true;
-            }
         } else {
-            let p = l.panel;
-            // Fit the column (about 36 units) in the panel's height.
-            let u = l.unit.min(p.h / 37.0).floor().max(8.0);
-            soft_shadow(p, u, u * 1.2, vec2(0.0, u * 0.4), 0.45);
-            rounded_rect(p, u * 0.8, PANEL_BG);
-            rounded_outline(p, u * 0.8, 1.0, Color::new(0.85, 0.70, 0.42, 0.18));
-            let inner = Rect::new(p.x + u, p.y + u, p.w - 2.0 * u, p.h - 2.0 * u);
-            let tsize = (u * 1.4).round();
-            text_in(
-                "Analyse de la partie",
-                Rect::new(inner.x, inner.y, inner.w, u * 1.9),
-                &gfx.fonts.title,
-                fit_size("Analyse de la partie", &gfx.fonts.title, tsize, inner.w),
-                BRASS,
-                true,
-            );
-            text_in(
+            text(
                 &st.engine_label,
-                Rect::new(inner.x, inner.y + u * 1.9, inner.w, u * 1.2),
+                inner.x,
+                y + u * 0.9,
                 &gfx.fonts.regular,
                 u * 0.8,
                 MUTED,
-                true,
             );
-            let mut y = inner.y + u * 3.5;
-            let scores = Rect::new(inner.x, y, inner.w, u * 4.6);
+            y += u * 1.5;
+            let scores = Rect::new(inner.x, y, inner.w, u * 4.8);
             self.draw_scores(scores, u, r, &st.names, gfx);
-            y += scores.h + u * 0.6;
-            let graph = Rect::new(inner.x, y, inner.w, u * 3.6);
+            y += scores.h + u * 0.5;
+            let graph = Rect::new(inner.x, y, inner.w, u * 3.4);
             if let Some(ply) = draw_curve(graph, r, cur, u) {
                 action = Some(Action::ViewPly(ply));
             }
-            y += graph.h + u * 0.6;
-            // Counts per class, White | Black.
+            y += graph.h + u * 0.5;
+            // Counts per class, White | Black, when there is room.
             let rows: Vec<MoveClass> = MoveClass::ALL
                 .into_iter()
                 .filter(|c| *c != MoveClass::Forced)
                 .collect();
-            let rh = u * 1.15;
-            let col_w = inner.x + inner.w * 0.68;
-            let col_b = inner.x + inner.w * 0.88;
-            for (k, c) in rows.iter().enumerate() {
-                let ry = y + k as f32 * rh;
-                let (nw, nb) = (r.white.count(*c), r.black.count(*c));
-                let dim = nw == 0 && nb == 0;
-                badge(vec2(inner.x + rh * 0.45, ry + rh * 0.5), rh * 0.42, *c, gfx);
-                let col = if dim { MUTED } else { IVORY };
-                text(
-                    c.name(),
-                    inner.x + rh * 1.2,
-                    ry + rh * 0.72,
-                    &gfx.fonts.regular,
-                    u * 0.85,
-                    col,
-                );
-                for (n, x) in [(nw, col_w), (nb, col_b)] {
-                    let s = n.to_string();
-                    let tw = text_width(&s, &gfx.fonts.bold, u * 0.9);
+            let rh = u * 1.1;
+            let room_for_card = u * 6.5;
+            if buttons_top - y - rows.len() as f32 * rh > room_for_card {
+                let col_w = inner.x + inner.w * 0.68;
+                let col_b = inner.x + inner.w * 0.88;
+                for (k, c) in rows.iter().enumerate() {
+                    let ry = y + k as f32 * rh;
+                    let (nw, nb) = (r.white.count(*c), r.black.count(*c));
+                    let dim = nw == 0 && nb == 0;
+                    badge(vec2(inner.x + rh * 0.45, ry + rh * 0.5), rh * 0.42, *c, gfx);
+                    let col = if dim { MUTED } else { IVORY };
                     text(
-                        &s,
-                        x - tw / 2.0,
+                        c.name(),
+                        inner.x + rh * 1.2,
                         ry + rh * 0.72,
-                        &gfx.fonts.bold,
-                        u * 0.9,
-                        if n > 0 { class_color(*c) } else { MUTED },
+                        &gfx.fonts.regular,
+                        u * 0.85,
+                        col,
                     );
+                    for (n, x) in [(nw, col_w), (nb, col_b)] {
+                        let s = n.to_string();
+                        let tw = text_width(&s, &gfx.fonts.bold, u * 0.9);
+                        text(
+                            &s,
+                            x - tw / 2.0,
+                            ry + rh * 0.72,
+                            &gfx.fonts.bold,
+                            u * 0.9,
+                            if n > 0 { class_color(*c) } else { MUTED },
+                        );
+                    }
                 }
-            }
-            y += rows.len() as f32 * rh + u * 0.5;
-            // Move card and buttons at the bottom.
-            let nav_h = u * PANEL_BUTTON_UNITS;
-            let gap = u * 0.4;
-            let buttons_top = inner.y + inner.h - 2.0 * nav_h - gap;
-            let card = Rect::new(inner.x, y, inner.w, buttons_top - u * 0.6 - y);
-            if card.h > u * 3.0 {
-                draw_move_card(card, u, mr, self.game.ply_count(), gfx);
-            }
-            let bw = (inner.w - 3.0 * gap) / 4.0;
-            for (k, (label, a)) in [
-                ("«", Action::ViewStart),
-                ("‹", Action::ViewPrev),
-                ("›", Action::ViewNext),
-                ("»", Action::ViewEnd),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if button(
-                    Rect::new(inner.x + k as f32 * (bw + gap), buttons_top, bw, nav_h),
-                    label,
-                    &gfx.fonts.bold,
-                    nav_h * 0.62,
-                    false,
-                ) {
-                    action = Some(a);
-                }
-            }
-            let y2 = buttons_top + nav_h + gap;
-            let bw2 = (inner.w - 2.0 * gap) / 3.0;
-            if button(
-                Rect::new(inner.x, y2, bw2, nav_h),
-                "Erreur précédente",
-                &gfx.fonts.regular,
-                u * 0.85,
-                false,
-            ) {
-                jump = Some(false);
-            }
-            if button(
-                Rect::new(inner.x + bw2 + gap, y2, bw2, nav_h),
-                "Erreur suivante",
-                &gfx.fonts.bold,
-                u * 0.85,
-                true,
-            ) {
-                jump = Some(true);
-            }
-            if button(
-                Rect::new(inner.x + 2.0 * (bw2 + gap), y2, bw2, nav_h),
-                "Fermer",
-                &gfx.fonts.regular,
-                u * 0.85,
-                false,
-            ) {
-                close = true;
+                y += rows.len() as f32 * rh + u * 0.5;
             }
         }
+        // Move card, then the navigation and error buttons at the bottom.
+        let card = Rect::new(inner.x, y, inner.w, buttons_top - u * 0.5 - y);
+        if card.h > u * 3.0 {
+            draw_move_card(card, u, mr, self.game.ply_count(), gfx);
+        }
+        let n = 5.0;
+        let bw = (inner.w - (n - 1.0) * gap) / n;
+        let at_end = self.view.is_none();
+        for (k, (icon, label, a, enabled)) in [
+            (Icon::First, "Début", Action::ViewStart, cur > 0),
+            (Icon::Prev, "Coup précédent", Action::ViewPrev, cur > 0),
+            (
+                if self.replay.is_some() {
+                    Icon::Pause
+                } else {
+                    Icon::Play
+                },
+                if self.replay.is_some() {
+                    "Pause"
+                } else {
+                    "Rejouer les coups"
+                },
+                Action::ToggleReplay,
+                true,
+            ),
+            (Icon::Next, "Coup suivant", Action::ViewNext, !at_end),
+            (Icon::Last, "Fin", Action::ViewEnd, !at_end),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let b = Rect::new(inner.x + k as f32 * (bw + gap), buttons_top, bw, nav_h);
+            if nav_button(b, icon, label, enabled) {
+                action = Some(a);
+            }
+        }
+        let y2 = buttons_top + nav_h + gap;
+        let bw2 = (inner.w - 2.0 * gap) / 3.0;
+        if button(
+            Rect::new(inner.x, y2, bw2, nav_h),
+            "Erreur préc.",
+            &gfx.fonts.regular,
+            u * 0.85,
+            false,
+        ) {
+            jump = Some(false);
+        }
+        if button(
+            Rect::new(inner.x + bw2 + gap, y2, bw2, nav_h),
+            "Erreur suiv.",
+            &gfx.fonts.bold,
+            u * 0.85,
+            true,
+        ) {
+            jump = Some(true);
+        }
+        if button(
+            Rect::new(inner.x + 2.0 * (bw2 + gap), y2, bw2, nav_h),
+            "Nouvelle analyse",
+            &gfx.fonts.regular,
+            u * 0.85,
+            false,
+        ) {
+            close = true;
+        }
         if close {
+            // Back to the engine choice.
             self.close_review();
+            self.open_review();
             return None;
         }
         if let Some(f) = jump {
