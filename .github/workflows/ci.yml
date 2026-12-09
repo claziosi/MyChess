@@ -13,6 +13,12 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: Plates-formes à construire
+        type: choice
+        options: [toutes, macos]
+        default: toutes
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,6 +30,7 @@ concurrency:
 jobs:
   test:
     name: Tests du moteur
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'macos'
     runs-on: [self-hosted, Linux]
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +45,7 @@ jobs:
 
   linux-windows:
     name: Build Linux + Windows
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'macos'
     runs-on: [self-hosted, Linux]
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +74,7 @@ jobs:
 
   android:
     name: Build APK Android
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'macos'
     runs-on: [self-hosted, Linux]
     env:
       NDK_VERSION: 27.2.12479018
@@ -114,12 +123,14 @@ jobs:
       - name: macOS (universal app)
         run: ./ci/apple-package.sh macos
       - name: iOS (unsigned device app + simulator app)
+        if: inputs.platforms != 'macos'
         run: ./ci/apple-package.sh ios
       - uses: actions/upload-artifact@v4
         with:
           name: mychess-macos
           path: dist/MyChess-macos-universal.zip
       - uses: actions/upload-artifact@v4
+        if: inputs.platforms != 'macos'
         with:
           name: mychess-ios
           path: |
@@ -128,7 +139,11 @@ jobs:
 
   release:
     name: Publier la version
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    # always(): a macOS-only run skips the other build jobs; publish anyway
+    # as long as nothing failed.
+    if: >-
+      always() && !failure() && !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
     needs: [test, linux-windows, android, apple]
     runs-on: [self-hosted, Linux]
     permissions:
