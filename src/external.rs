@@ -127,7 +127,7 @@ mod embedded {
 
     #[cfg(target_os = "android")]
     fn read_net() -> Option<Vec<u8>> {
-        use miniquad::native::android::{attach_jni_env, ndk_sys, ACTIVITY};
+        use macroquad::miniquad::native::android::{attach_jni_env, ndk_sys, ACTIVITY};
         // SAFETY: JNI calls on the app's activity, as miniquad does for its
         // own assets; the buffer is sized from the asset length.
         unsafe {
