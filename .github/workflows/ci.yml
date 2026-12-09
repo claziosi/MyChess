@@ -61,7 +61,13 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist
-          tar -czf dist/MyChess-linux-x86_64.tar.gz -C target/release mychess
+          rm -rf pkg && mkdir -p pkg/MyChess
+          cp target/release/mychess pkg/MyChess/
+          cp assets/icon/png/icon-256.png pkg/MyChess/mychess.png
+          printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=MyChess' \
+            'Comment=Jeu d’échecs' 'Exec=mychess' 'Icon=mychess' \
+            'Categories=Game;BoardGame;' > pkg/MyChess/mychess.desktop
+          tar -czf dist/MyChess-linux-x86_64.tar.gz -C pkg MyChess
           (cd target/x86_64-pc-windows-gnu/release && zip -9 "$GITHUB_WORKSPACE/dist/MyChess-windows-x86_64.zip" mychess.exe)
       - uses: actions/upload-artifact@v4
         with:

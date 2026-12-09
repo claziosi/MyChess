@@ -16,7 +16,8 @@ case "${1:-}" in
     cargo build --release --target x86_64-apple-darwin
     APP=build-apple/MyChess.app
     rm -rf "$APP"
-    mkdir -p "$APP/Contents/MacOS"
+    mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+    cp assets/icon/icon.icns "$APP/Contents/Resources/AppIcon.icns"
     lipo -create -output "$APP/Contents/MacOS/mychess" \
       target/aarch64-apple-darwin/release/mychess \
       target/x86_64-apple-darwin/release/mychess
@@ -28,6 +29,7 @@ case "${1:-}" in
     <key>CFBundleExecutable</key><string>mychess</string>
     <key>CFBundleIdentifier</key><string>com.claziosi.mychess</string>
     <key>CFBundleName</key><string>MyChess</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleDisplayName</key><string>MyChess</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
@@ -51,6 +53,7 @@ PLIST
       mkdir -p "$APP"
       cp "target/$TARGET/release/mychess" "$APP/"
       cp ios/Info.plist "$APP/"
+      cp ios/AppIcon*.png "$APP/"
       /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $BUILD" "$APP/Info.plist"
     done
     codesign --force --sign - build-apple/aarch64-apple-ios-sim/MyChess.app
