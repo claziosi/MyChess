@@ -75,6 +75,23 @@ fn find_or_fetch_net(manifest: &Path) -> PathBuf {
     );
 }
 
+/// Links C++ runtime archives statically, found where the compiler keeps them.
+fn link_static_from_compiler(b: &cc::Build, libs: &[&str]) {
+    let compiler = b.get_compiler();
+    for lib in libs {
+        let out = compiler
+            .to_command()
+            .arg(format!("-print-file-name=lib{lib}.a"))
+            .output()
+            .expect("C++ compiler");
+        let file = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        if let Some(dir) = file.parent().filter(|_| file.is_absolute()) {
+            println!("cargo:rustc-link-search=native={}", dir.display());
+        }
+        println!("cargo:rustc-link-lib=static={lib}");
+    }
+}
+
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let target = env::var("TARGET").unwrap();
@@ -166,8 +183,16 @@ fn main() {
     if os == "android" {
         // Static libc++: the APK carries no libc++_shared.so.
         b.cpp_link_stdlib(None);
-        println!("cargo:rustc-link-lib=static=c++_static");
-        println!("cargo:rustc-link-lib=static=c++abi");
+        // NDK layout: <llvm>/bin/<clang++> and <llvm>/sysroot/usr/lib/<triple>.
+        let ndk_triple = match arch.as_str() {
+            "arm" => "arm-linux-androideabi".to_string(),
+            a => format!("{a}-linux-android"),
+        };
+        if let Some(llvm) = b.get_compiler().path().parent().and_then(|p| p.parent()) {
+            let dir = llvm.join("sysroot/usr/lib").join(&ndk_triple);
+            println!("cargo:rustc-link-search=native={}", dir.display());
+        }
+        link_static_from_compiler(&b, &["c++_static", "c++abi"]);
     }
 
     if target.contains("windows-gnu") {
@@ -182,18 +207,7 @@ fn main() {
         }
         // Link the C++ runtime statically: a single .exe, no MinGW DLLs.
         b.cpp_link_stdlib(None);
-        let cxx = b.get_compiler().path().to_path_buf();
-        for lib in ["stdc++", "winpthread"] {
-            let out = Command::new(&cxx)
-                .arg(format!("-print-file-name=lib{lib}.a"))
-                .output()
-                .expect("MinGW g++");
-            let file = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-            if let Some(dir) = file.parent().filter(|_| file.is_absolute()) {
-                println!("cargo:rustc-link-search=native={}", dir.display());
-            }
-            println!("cargo:rustc-link-lib=static={lib}");
-        }
+        link_static_from_compiler(&b, &["stdc++", "winpthread"]);
     }
 
     let mut files = vec![manifest.join("cpp/shim.cpp")];
