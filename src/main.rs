@@ -6,6 +6,7 @@ mod assets;
 mod clock;
 mod external;
 mod opponents;
+mod review_ui;
 mod series;
 mod training;
 mod ui;
@@ -17,11 +18,10 @@ use chess_engine::{
     Color as Side, DrawReason, Game, GameStatus, Move, MoveKind, Piece, PieceKind, Searcher, Square,
 };
 use clock::{format_time, Clock, TimeControl, TIME_CONTROLS};
-use external::{ExtStats, Score, SfStrength, SharedEngine, UciEngine};
+use external::{ExtStats, Score, SfStrength, SharedEngine, Source, UciEngine};
 use macroquad::prelude::*;
 use opponents::OPPONENTS;
 use series::{Outcome, Record, Series, SERIES_LENGTHS};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -65,6 +65,8 @@ enum Action {
     TakeOver,
     /// The NNUE training screen (desktop).
     OpenTraining,
+    /// Game review (score out of 100, errors, better moves).
+    OpenReview,
 }
 
 /// Who the human plays against.
@@ -182,7 +184,7 @@ struct App {
     flagged: Option<Side>,
     /// The finished game was added to the series.
     recorded: bool,
-    stockfish_path: Option<PathBuf>,
+    stockfish_source: Option<Source>,
     stockfish: SharedEngine,
     /// Tells the Stockfish thread to start a new game.
     stockfish_new_game: Arc<AtomicBool>,
@@ -224,6 +226,8 @@ struct App {
     nnue: Option<(Arc<Network>, u32)>,
     /// MyChess at full strength uses `nnue` instead of the classic evaluation.
     use_nnue: bool,
+    /// Game review, when open.
+    review: Option<review_ui::ReviewState>,
 }
 
 /// Graphics resources that depend on the screen size.
@@ -467,7 +471,7 @@ impl App {
             resigned: None,
             flagged: None,
             recorded: false,
-            stockfish_path: external::find_stockfish(),
+            stockfish_source: external::find_stockfish(),
             stockfish: Arc::new(Mutex::new(None)),
             stockfish_new_game: Arc::new(AtomicBool::new(true)),
             ext_stats: Arc::new(Mutex::new(None)),
@@ -498,6 +502,7 @@ impl App {
                 None
             },
             use_nnue: false,
+            review: None,
         }
     }
 
@@ -527,6 +532,7 @@ impl App {
 
     fn new_game(&mut self) {
         self.game = Game::new();
+        self.review = None;
         self.ai = None; // a running search is stopped and its result dropped
         self.anim = None;
         *self.stats.lock().unwrap() = None;
@@ -810,6 +816,7 @@ impl App {
                 self.ai = None;
             }
             Action::OpenTraining => self.training_open = true,
+            Action::OpenReview => self.open_review(),
             Action::ViewStart => self.set_view(0),
             Action::ViewPrev => {
                 let cur = self.view.unwrap_or(self.game.ply_count());
@@ -996,7 +1003,7 @@ impl App {
                 });
             }
             Rival::Stockfish(strength) => {
-                let Some(path) = self.stockfish_path.clone() else {
+                let Some(source) = self.stockfish_source.clone() else {
                     return;
                 };
                 // Same opening book as MyChess, for a fair match.
@@ -1027,7 +1034,7 @@ impl App {
                 std::thread::spawn(move || {
                     let mut guard = engine.lock().unwrap();
                     if guard.is_none() {
-                        match UciEngine::start(&path) {
+                        match UciEngine::start(&source) {
                             Ok(e) => *guard = Some(e),
                             Err(_) => {
                                 let _ = tx.send(None);
@@ -1813,6 +1820,9 @@ impl App {
             ),
             ("Tourner le plateau".to_string(), Action::Flip, false),
         ];
+        if self.can_review() {
+            b.push(("Analyser la partie".to_string(), Action::OpenReview, false));
+        }
         if series::save_dir().is_some() {
             b.push(("Sauver en PGN".to_string(), Action::SavePgn, false));
         }
@@ -2319,7 +2329,7 @@ impl App {
         let u = l.unit;
         let mouse = Vec2::from(mouse_position());
         let released = is_mouse_button_released(MouseButton::Left);
-        let count = OPPONENTS.len() + usize::from(DESKTOP);
+        let count = OPPONENTS.len() + usize::from(external::POSSIBLE);
         let cols = if grid.w > u * 44.0 { 2 } else { 1 };
         let rows = count.div_ceil(cols);
         let gap = u * 0.6;
@@ -2377,13 +2387,19 @@ impl App {
                 1.5,
                 if chosen { BRASS } else { BRASS_SOFT },
             );
-            let found = self.stockfish_path.is_some();
+            let found = self.stockfish_source.is_some();
             let (name, title, bio, elo) = if is_sf {
                 (
                     "Stockfish",
-                    "Moteur externe · de 2400 à pleine puissance",
+                    if matches!(self.stockfish_source, Some(Source::External(_))) {
+                        "Moteur externe · de 2400 à pleine puissance"
+                    } else {
+                        "Stockfish 19 intégré · de 2400 à pleine puissance"
+                    },
                     if found {
                         "Le plus fort moteur libre. Choisissez sa force à l'étape suivante."
+                    } else if cfg!(feature = "stockfish") {
+                        "Indisponible sur cet appareil (processeur trop ancien)."
                     } else {
                         "Introuvable : téléchargez-le sur stockfishchess.org et placez-le à côté de MyChess."
                     },
@@ -2452,15 +2468,19 @@ impl App {
             if hover && released {
                 if is_sf {
                     // Look again: the player may just have put it in place.
-                    self.stockfish_path = external::find_stockfish();
-                    if self.stockfish_path.is_some() {
+                    self.stockfish_source = external::find_stockfish();
+                    if self.stockfish_source.is_some() {
                         if !matches!(s.rival, Rival::Stockfish(_)) {
                             s.rival = Rival::Stockfish(SfStrength::Elo(2400));
                         }
                         s.step = 1;
                     } else {
                         self.toast = Some((
-                            "Stockfish introuvable : placez l'exécutable « stockfish » à côté de MyChess, ou indiquez son chemin dans MYCHESS_STOCKFISH.".to_string(),
+                            if cfg!(feature = "stockfish") {
+                                "Stockfish ne peut pas fonctionner sur cet appareil.".to_string()
+                            } else {
+                                "Stockfish introuvable : placez l'exécutable « stockfish » à côté de MyChess, ou indiquez son chemin dans MYCHESS_STOCKFISH.".to_string()
+                            },
                             get_time(),
                         ));
                     }
@@ -2517,9 +2537,9 @@ impl App {
             ),
             Rival::Stockfish(_) => (
                 "Stockfish".to_string(),
-                self.stockfish_path
+                self.stockfish_source
                     .as_ref()
-                    .map_or(String::new(), |p| p.display().to_string()),
+                    .map_or(String::new(), Source::describe),
             ),
         };
         let tx = ax + av + u * 0.8;
@@ -3179,6 +3199,7 @@ impl App {
         };
         labels.push((next, 0));
         labels.push(("Voir la partie", 1));
+        labels.push(("Analyser", 3));
         if DESKTOP {
             labels.push(("Sauver PGN", 2));
         }
@@ -3199,6 +3220,7 @@ impl App {
                     0 if vs => self.next_game(),
                     0 => self.new_game(),
                     1 => self.result_dismissed = true,
+                    3 => self.open_review(),
                     _ => self.save_pgn(),
                 }
                 return true;
@@ -3308,6 +3330,16 @@ async fn main() {
         macroquad::logging::error!("MyChess panic: {}", info);
     }));
     let mut app = App::new();
+    // Development aid: MYCHESS_REVIEW_DEMO="e2e4 e7e5 ..." loads a game
+    // between two players and opens its review.
+    if let Ok(moves) = std::env::var("MYCHESS_REVIEW_DEMO") {
+        app.mode = Mode::TwoPlayers;
+        app.new_game();
+        for m in moves.split_whitespace() {
+            let _ = app.game.play_uci(m);
+        }
+        app.open_review();
+    }
     let mut gfx = Gfx {
         fonts: Fonts::load(),
         art: PieceArt::load(),
@@ -3331,7 +3363,9 @@ async fn main() {
         );
 
         app.tick();
-        let overlay_open = app.setup.is_some()
+        app.update_review();
+        let overlay_open = app.review_open()
+            || app.setup.is_some()
             || app.training_open
             || app.promotion.is_some()
             || (app.is_over() && !app.result_dismissed && app.view.is_none());
@@ -3341,10 +3375,17 @@ async fn main() {
         app.update_ai();
 
         app.draw_board(&layout, &mut gfx);
-        let action = app.draw_panels(&layout, &mut gfx);
+        let reviewing = app.review_ready();
+        let action = if reviewing {
+            app.draw_review_marks(&layout, &gfx);
+            app.draw_review_panel(&layout, &gfx)
+        } else {
+            app.draw_panels(&layout, &mut gfx)
+        };
         app.draw_promotion(&layout, &mut gfx);
         let setup_was_open = app.setup.is_some() || app.training_open;
-        let consumed = !setup_was_open && app.draw_result(&layout, &gfx);
+        let consumed = !setup_was_open
+            && (app.draw_review_overlay(&layout, &gfx) || app.draw_result(&layout, &gfx));
         app.draw_setup(&layout, &mut gfx);
         app.draw_training(&layout, &gfx);
         app.draw_toast(&layout, &gfx);
@@ -3353,8 +3394,20 @@ async fn main() {
             app.apply(a);
         }
 
-        // Keyboard shortcuts on desktop.
-        if !setup_was_open && app.promotion.is_none() {
+        // Keyboard shortcuts on desktop (only navigation while reviewing).
+        if reviewing {
+            for (k, a) in [
+                (KeyCode::Left, Action::ViewPrev),
+                (KeyCode::Right, Action::ViewNext),
+                (KeyCode::Home, Action::ViewStart),
+                (KeyCode::End, Action::ViewEnd),
+                (KeyCode::F, Action::Flip),
+            ] {
+                if is_key_pressed(k) {
+                    app.apply(a);
+                }
+            }
+        } else if !setup_was_open && app.promotion.is_none() && !app.review_open() {
             let keys = [
                 (KeyCode::Left, Action::ViewPrev),
                 (KeyCode::Right, Action::ViewNext),

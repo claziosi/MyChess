@@ -24,13 +24,15 @@ case "$MODE" in
 esac
 
 rustup target add "$TARGET"
-cargo build --release --target "$TARGET"
+NET=$(tools/fetch-stockfish-net.sh)
+IPHONEOS_DEPLOYMENT_TARGET=13.0 cargo build --release --target "$TARGET"
 
 rm -rf "$APP"
 mkdir -p "$APP"
 cp "target/$TARGET/release/mychess" "$APP/"
 cp ios/Info.plist "$APP/"
 cp ios/AppIcon*.png "$APP/"
+cp "$NET" COPYING LICENCES.md "$APP/"
 
 if [[ "$MODE" == "sim" ]]; then
   xcrun simctl install booted "$APP"

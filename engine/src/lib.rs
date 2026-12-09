@@ -11,6 +11,7 @@ pub mod game;
 pub mod nnue;
 mod pesto;
 pub mod position;
+pub mod review;
 pub mod search;
 pub mod training;
 pub mod types;

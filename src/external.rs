@@ -1,8 +1,9 @@
-//! External UCI engine (Stockfish) on desktop. Stockfish is GPL software: it
-//! is never bundled with MyChess, the player downloads it and the app runs it
-//! as a separate program.
+//! Stockfish, talked to over UCI. By default it is compiled into the app
+//! (crate `stockfish-embedded`, GPLv3): nothing to install. Builds without the
+//! `stockfish` feature can still use a Stockfish executable on desktop.
 
 use chess_engine::{Move, Position};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -50,16 +51,145 @@ impl SfStrength {
     }
 }
 
+/// Where Stockfish comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Compiled into MyChess.
+    #[cfg_attr(not(feature = "stockfish"), allow(dead_code))]
+    Embedded,
+    /// A separate program (desktop builds without the embedded engine).
+    External(PathBuf),
+}
+
+impl Source {
+    pub fn describe(&self) -> String {
+        match self {
+            Source::Embedded => "Stockfish 19 · intégré à MyChess".to_string(),
+            Source::External(p) => p.display().to_string(),
+        }
+    }
+}
+
+/// Stockfish can be offered at all in this build (embedded, or desktop).
+pub const POSSIBLE: bool =
+    cfg!(feature = "stockfish") || cfg!(not(any(target_os = "android", target_os = "ios")));
+
+/// Finds Stockfish: the embedded engine when its network is there, else an
+/// executable (desktop).
+pub fn find_stockfish() -> Option<Source> {
+    #[cfg(feature = "stockfish")]
+    if embedded::available() {
+        return Some(Source::Embedded);
+    }
+    desktop::find_executable().map(Source::External)
+}
+
+#[cfg(feature = "stockfish")]
+mod embedded {
+    use std::path::PathBuf;
+    use stockfish_embedded as sf;
+
+    /// Places where the network file may sit (Apple bundle, development).
+    fn net_candidates() -> Vec<PathBuf> {
+        let mut v = Vec::new();
+        if let Some(d) = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+        {
+            v.push(d.join(sf::NET_FILE));
+            v.push(d.join("../Resources").join(sf::NET_FILE));
+        }
+        if let Ok(d) = std::env::current_dir() {
+            v.push(d.join(sf::NET_FILE));
+            v.push(d.join("stockfish/nets").join(sf::NET_FILE));
+        }
+        v.push(
+            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/stockfish/nets"))
+                .join(sf::NET_FILE),
+        );
+        v
+    }
+
+    /// True when the engine can start (does not load the network yet).
+    pub fn available() -> bool {
+        if sf::unsupported_reason().is_some() {
+            return false;
+        }
+        if sf::network_compiled_in() || sf::has_network() {
+            return true;
+        }
+        if cfg!(target_os = "android") {
+            // Shipped in the APK assets.
+            return true;
+        }
+        net_candidates().iter().any(|p| p.is_file())
+    }
+
+    #[cfg(target_os = "android")]
+    fn read_net() -> Option<Vec<u8>> {
+        use macroquad::miniquad::native::android::{attach_jni_env, ndk_sys, ACTIVITY};
+        // SAFETY: JNI calls on the app's activity, as miniquad does for its
+        // own assets; the buffer is sized from the asset length.
+        unsafe {
+            let env = attach_jni_env();
+            let get_method_id = (**env).GetMethodID.unwrap();
+            let get_object_class = (**env).GetObjectClass.unwrap();
+            let call_object_method = (**env).CallObjectMethod.unwrap();
+            let mid = get_method_id(
+                env,
+                get_object_class(env, ACTIVITY),
+                c"getAssets".as_ptr(),
+                c"()Landroid/content/res/AssetManager;".as_ptr(),
+            );
+            let am = call_object_method(env, ACTIVITY, mid);
+            let mgr = ndk_sys::AAssetManager_fromJava(env, am);
+            let name = std::ffi::CString::new(sf::NET_FILE).ok()?;
+            let asset = ndk_sys::AAssetManager_open(
+                mgr,
+                name.as_ptr(),
+                ndk_sys::AASSET_MODE_STREAMING as _,
+            );
+            if asset.is_null() {
+                return None;
+            }
+            let len = ndk_sys::AAsset_getLength64(asset) as usize;
+            let mut buf = vec![0u8; len];
+            let mut done = 0;
+            while done < len {
+                let chunk = (len - done).min(1 << 20);
+                let n = ndk_sys::AAsset_read(asset, buf[done..].as_mut_ptr() as _, chunk as _);
+                if n <= 0 {
+                    break;
+                }
+                done += n as usize;
+            }
+            ndk_sys::AAsset_close(asset);
+            (done == len).then_some(buf)
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn read_net() -> Option<Vec<u8>> {
+        net_candidates().iter().find_map(|p| std::fs::read(p).ok())
+    }
+
+    pub fn start() -> std::io::Result<sf::Engine> {
+        if !sf::has_network() {
+            let bytes = read_net()
+                .ok_or_else(|| std::io::Error::other("réseau NNUE de Stockfish introuvable"))?;
+            sf::set_network(bytes);
+        }
+        sf::Engine::start().map_err(std::io::Error::other)
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod imp {
-    use super::*;
-    use std::io::{BufRead, BufReader, Write};
+mod desktop {
     use std::path::{Path, PathBuf};
-    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
     /// Looks for a Stockfish executable: `MYCHESS_STOCKFISH`, next to the
     /// app, in the current folder, in the PATH, then usual install places.
-    pub fn find_stockfish() -> Option<PathBuf> {
+    pub fn find_executable() -> Option<PathBuf> {
         if let Ok(p) = std::env::var("MYCHESS_STOCKFISH") {
             let p = PathBuf::from(p);
             if p.is_file() {
@@ -116,34 +246,84 @@ mod imp {
         }
         None
     }
+}
 
-    pub struct UciEngine {
-        child: Child,
-        stdin: Arc<Mutex<ChildStdin>>,
-        stdout: BufReader<ChildStdout>,
-        pub name: String,
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod desktop {
+    /// Mobile apps cannot run another program.
+    pub fn find_executable() -> Option<std::path::PathBuf> {
+        None
     }
+}
 
-    impl UciEngine {
-        pub fn start(path: &Path) -> std::io::Result<UciEngine> {
-            let mut cmd = Command::new(path);
-            cmd.stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+/// One line of an engine analysis.
+#[derive(Clone, Debug, Default)]
+pub struct Analysis {
+    /// Best move (UCI notation).
+    pub best: Option<String>,
+    /// Evaluation for the side to move.
+    pub score: Option<Score>,
+    /// Principal variation (UCI notation), starting with the best move.
+    pub pv: Vec<String>,
+    pub depth: u32,
+}
+
+enum Link {
+    #[cfg(feature = "stockfish")]
+    Embedded(stockfish_embedded::Engine),
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Process {
+        child: std::process::Child,
+        stdin: std::process::ChildStdin,
+        stdout: std::io::BufReader<std::process::ChildStdout>,
+    },
+    #[allow(dead_code)]
+    None,
+}
+
+pub struct UciEngine {
+    link: Link,
+    pub name: String,
+}
+
+impl UciEngine {
+    pub fn start(source: &Source) -> std::io::Result<UciEngine> {
+        let link = match source {
+            #[cfg(feature = "stockfish")]
+            Source::Embedded => Link::Embedded(embedded::start()?),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Source::External(path) => {
+                use std::process::{Command, Stdio};
+                let mut cmd = Command::new(path);
+                cmd.stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                }
+                let mut child = cmd.spawn()?;
+                let stdin = child.stdin.take().expect("piped");
+                let stdout = std::io::BufReader::new(child.stdout.take().expect("piped"));
+                Link::Process {
+                    child,
+                    stdin,
+                    stdout,
+                }
             }
-            let mut child = cmd.spawn()?;
-            let stdin = Arc::new(Mutex::new(child.stdin.take().expect("piped")));
-            let stdout = BufReader::new(child.stdout.take().expect("piped"));
-            let mut e = UciEngine {
-                child,
-                stdin,
-                stdout,
-                name: "Stockfish".into(),
-            };
+            #[allow(unreachable_patterns)]
+            _ => return Err(std::io::Error::other("Stockfish indisponible")),
+        };
+        let mut e = UciEngine {
+            link,
+            name: "Stockfish".into(),
+        };
+        if matches!(source, Source::Embedded) {
+            // The embedded engine already answered "uci" when it started.
+            e.name = "Stockfish 19".into();
+            e.sync();
+        } else {
             e.send("uci");
             while let Some(line) = e.line() {
                 if let Some(n) = line.strip_prefix("id name ") {
@@ -153,159 +333,208 @@ mod imp {
                     break;
                 }
             }
-            Ok(e)
         }
+        Ok(e)
+    }
 
-        pub fn send(&self, s: &str) {
-            let mut w = self.stdin.lock().unwrap();
-            let _ = writeln!(w, "{s}");
-            let _ = w.flush();
-        }
-
-        fn line(&mut self) -> Option<String> {
-            let mut l = String::new();
-            match self.stdout.read_line(&mut l) {
-                Ok(0) | Err(_) => None,
-                Ok(_) => Some(l),
+    pub fn send(&mut self, s: &str) {
+        match &mut self.link {
+            #[cfg(feature = "stockfish")]
+            Link::Embedded(e) => e.send(s),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Link::Process { stdin, .. } => {
+                use std::io::Write;
+                let _ = writeln!(stdin, "{s}");
+                let _ = stdin.flush();
             }
+            Link::None => {}
         }
+    }
 
-        fn sync(&mut self) {
-            self.send("isready");
-            while let Some(l) = self.line() {
-                if l.starts_with("readyok") {
-                    break;
+    fn line(&mut self) -> Option<String> {
+        match &mut self.link {
+            #[cfg(feature = "stockfish")]
+            Link::Embedded(e) => e.recv(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Link::Process { stdout, .. } => {
+                use std::io::BufRead;
+                let mut l = String::new();
+                match stdout.read_line(&mut l) {
+                    Ok(0) | Err(_) => None,
+                    Ok(_) => Some(l),
                 }
             }
+            Link::None => None,
         }
+    }
 
-        pub fn configure(&mut self, strength: SfStrength, threads: usize, hash_mb: usize) {
-            let threads = match strength {
-                SfStrength::Full => threads,
-                // Limited strength plays the same on one thread.
-                SfStrength::Elo(_) => 1,
+    fn sync(&mut self) {
+        self.send("isready");
+        while let Some(l) = self.line() {
+            if l.starts_with("readyok") {
+                break;
+            }
+        }
+    }
+
+    pub fn configure(&mut self, strength: SfStrength, threads: usize, hash_mb: usize) {
+        let threads = match strength {
+            SfStrength::Full => threads,
+            // Limited strength plays the same on one thread.
+            SfStrength::Elo(_) => 1,
+        };
+        self.send(&format!("setoption name Threads value {threads}"));
+        self.send(&format!("setoption name Hash value {hash_mb}"));
+        match strength {
+            SfStrength::Elo(e) => {
+                self.send("setoption name UCI_LimitStrength value true");
+                self.send(&format!("setoption name UCI_Elo value {e}"));
+            }
+            SfStrength::Full => self.send("setoption name UCI_LimitStrength value false"),
+        }
+        self.sync();
+    }
+
+    pub fn new_game(&mut self) {
+        self.send("ucinewgame");
+        self.sync();
+    }
+
+    fn set_position(&mut self, moves: &[Move]) {
+        let list: Vec<String> = moves.iter().map(|m| m.to_uci()).collect();
+        if list.is_empty() {
+            self.send("position startpos");
+        } else {
+            self.send(&format!("position startpos moves {}", list.join(" ")));
+        }
+    }
+
+    /// Runs `go` and collects the analysis until `bestmove`. `on_info` sees
+    /// every `info` line with a score.
+    fn go(
+        &mut self,
+        go: &str,
+        stop: &AtomicBool,
+        mut on_info: impl FnMut(&Analysis, u64, u64),
+    ) -> Analysis {
+        self.send(&format!("go {go}"));
+        let mut stop_sent = false;
+        let mut a = Analysis::default();
+        loop {
+            if !stop_sent && stop.load(Ordering::Relaxed) {
+                self.send("stop");
+                stop_sent = true;
+            }
+            let Some(line) = self.line() else {
+                return a;
             };
-            self.send(&format!("setoption name Threads value {threads}"));
-            self.send(&format!("setoption name Hash value {hash_mb}"));
-            match strength {
-                SfStrength::Elo(e) => {
-                    self.send("setoption name UCI_LimitStrength value true");
-                    self.send(&format!("setoption name UCI_Elo value {e}"));
-                }
-                SfStrength::Full => self.send("setoption name UCI_LimitStrength value false"),
-            }
-            self.sync();
-        }
-
-        pub fn new_game(&mut self) {
-            self.send("ucinewgame");
-            self.sync();
-        }
-
-        /// Searches and returns the best move. `go` is the UCI go command's
-        /// arguments; `stop` aborts it (the engine still answers).
-        pub fn think(
-            &mut self,
-            moves: &[Move],
-            go: &str,
-            stop: &AtomicBool,
-            stats: &Mutex<Option<ExtStats>>,
-            pos: &Position,
-        ) -> Option<Move> {
-            let list: Vec<String> = moves.iter().map(|m| m.to_uci()).collect();
-            if list.is_empty() {
-                self.send("position startpos");
-            } else {
-                self.send(&format!("position startpos moves {}", list.join(" ")));
-            }
-            self.send(&format!("go {go}"));
-            let mut stop_sent = false;
-            loop {
-                if !stop_sent && stop.load(Ordering::Relaxed) {
-                    self.send("stop");
-                    stop_sent = true;
-                }
-                let line = self.line()?;
-                let words: Vec<&str> = line.split_whitespace().collect();
-                match words.first() {
-                    Some(&"info") => {
-                        let get = |k: &str| {
-                            words
-                                .iter()
-                                .position(|&w| w == k)
-                                .and_then(|i| words.get(i + 1))
-                                .and_then(|v| v.parse::<u64>().ok())
-                        };
-                        if let (Some(nps), Some(depth)) = (get("nps"), get("depth")) {
-                            let score = words.iter().position(|&w| w == "score").and_then(|i| {
-                                let v = words.get(i + 2)?.parse::<i32>().ok()?;
-                                match *words.get(i + 1)? {
-                                    "cp" => Some(Score::Cp(v)),
-                                    "mate" => Some(Score::Mate(v)),
-                                    _ => None,
-                                }
-                            });
-                            let mut st = stats.lock().unwrap();
-                            let old = st.and_then(|s| s.score);
-                            *st = Some(ExtStats {
-                                nps,
-                                depth: depth as u32,
-                                nodes: get("nodes").unwrap_or(0),
-                                score: score.or(old),
-                            });
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words.first() {
+                Some(&"info") => {
+                    let get = |k: &str| {
+                        words
+                            .iter()
+                            .position(|&w| w == k)
+                            .and_then(|i| words.get(i + 1))
+                            .and_then(|v| v.parse::<u64>().ok())
+                    };
+                    // Only the main line (MultiPV 1) and exact scores.
+                    if get("multipv").is_some_and(|m| m != 1)
+                        || words.contains(&"lowerbound")
+                        || words.contains(&"upperbound")
+                    {
+                        continue;
+                    }
+                    let score = words.iter().position(|&w| w == "score").and_then(|i| {
+                        let v = words.get(i + 2)?.parse::<i32>().ok()?;
+                        match *words.get(i + 1)? {
+                            "cp" => Some(Score::Cp(v)),
+                            "mate" => Some(Score::Mate(v)),
+                            _ => None,
+                        }
+                    });
+                    if score.is_some() {
+                        a.score = score;
+                        a.depth = get("depth").unwrap_or(0) as u32;
+                        if let Some(i) = words.iter().position(|&w| w == "pv") {
+                            a.pv = words[i + 1..].iter().map(|s| s.to_string()).collect();
                         }
                     }
-                    Some(&"bestmove") => {
-                        return words.get(1).and_then(|m| pos.parse_uci(m));
+                    if let Some(nps) = get("nps") {
+                        on_info(&a, nps, get("nodes").unwrap_or(0));
                     }
-                    _ => {}
                 }
+                Some(&"bestmove") => {
+                    a.best = words
+                        .get(1)
+                        .filter(|m| **m != "(none)")
+                        .map(|m| m.to_string());
+                    if a.pv.first() != a.best.as_ref() {
+                        a.pv = a.best.iter().cloned().collect();
+                    }
+                    return a;
+                }
+                _ => {}
             }
         }
     }
 
-    impl Drop for UciEngine {
-        fn drop(&mut self) {
-            self.send("quit");
-            let _ = self.child.wait();
-        }
+    /// Searches and returns the best move. `go` is the UCI go command's
+    /// arguments; `stop` aborts it (the engine still answers).
+    pub fn think(
+        &mut self,
+        moves: &[Move],
+        go: &str,
+        stop: &AtomicBool,
+        stats: &Mutex<Option<ExtStats>>,
+        pos: &Position,
+    ) -> Option<Move> {
+        self.set_position(moves);
+        let a = self.go(go, stop, |a, nps, nodes| {
+            let mut st = stats.lock().unwrap();
+            let old = st.and_then(|s| s.score);
+            *st = Some(ExtStats {
+                nps,
+                depth: a.depth,
+                nodes,
+                score: a.score.or(old),
+            });
+        });
+        a.best.and_then(|m| pos.parse_uci(&m))
+    }
+
+    /// Full-strength analysis of the position after `moves`.
+    pub fn analyse(&mut self, moves: &[Move], go: &str, stop: &AtomicBool) -> Analysis {
+        self.set_position(moves);
+        self.go(go, stop, |_, _, _| {})
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
-mod imp {
-    use super::*;
-    use std::path::{Path, PathBuf};
-
-    /// Mobile apps cannot run another program: no external engine there.
-    pub fn find_stockfish() -> Option<PathBuf> {
-        None
-    }
-
-    pub struct UciEngine {
-        pub name: String,
-    }
-
-    impl UciEngine {
-        pub fn start(_: &Path) -> std::io::Result<UciEngine> {
-            Err(std::io::Error::other("unsupported"))
-        }
-        pub fn configure(&mut self, _: SfStrength, _: usize, _: usize) {}
-        pub fn new_game(&mut self) {}
-        pub fn think(
-            &mut self,
-            _: &[Move],
-            _: &str,
-            _: &AtomicBool,
-            _: &Mutex<Option<ExtStats>>,
-            _: &Position,
-        ) -> Option<Move> {
-            None
+impl Drop for UciEngine {
+    fn drop(&mut self) {
+        match &mut self.link {
+            #[cfg(feature = "stockfish")]
+            // The embedded engine lives on: just make sure it is idle.
+            Link::Embedded(e) => {
+                e.send("stop");
+                e.send("isready");
+                while let Some(l) = e.recv_timeout(std::time::Duration::from_secs(5)) {
+                    if l.starts_with("readyok") {
+                        break;
+                    }
+                }
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Link::Process { child, stdin, .. } => {
+                use std::io::Write;
+                let _ = writeln!(stdin, "quit");
+                let _ = stdin.flush();
+                let _ = child.wait();
+            }
+            Link::None => {}
         }
     }
 }
-
-pub use imp::{find_stockfish, UciEngine};
 
 /// Shared handle used by the app's background thinking thread.
 pub type SharedEngine = Arc<Mutex<Option<UciEngine>>>;
