@@ -529,6 +529,19 @@ impl App {
             ];
             return Self::action_row(r, u, left, right);
         }
+        let resumable = self.mode == Mode::Saved
+            && self
+                .opened
+                .as_ref()
+                .is_some_and(|o| self.resume_plan(&o.info).is_some());
+        if resumable {
+            left.push((
+                Icon::Play,
+                "Reprendre la partie",
+                Action::ResumeOpened,
+                true,
+            ));
+        }
         if self.autoplay {
             left.push((
                 Icon::TakeOver,
@@ -1189,6 +1202,17 @@ impl App {
                     out = Some(Action::AnalyseSaved(i));
                 }
                 sw = bw + u * 0.6;
+            }
+            // Interrupted, and can go on: a button takes it up again.
+            if !here && !parked && self.resume_plan(g).is_some() {
+                let label = "Reprendre";
+                let bw = text_width(label, &gfx.fonts.regular, small) + u * 1.6;
+                let b = Rect::new(r.x + r.w - sw - bw - u * 0.4, r.y + u * 1.55, bw, u * 1.35);
+                analyse_hit |= b.contains(mouse);
+                if chip(b, label, &gfx.fonts.regular, small, true) {
+                    out = Some(Action::ResumeSaved(i));
+                }
+                sw += bw + u * 0.6;
             }
             let line = ellipsize(
                 &info.join(" · "),
