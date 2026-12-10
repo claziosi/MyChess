@@ -8,6 +8,7 @@
 
 mod assets;
 mod autosave;
+mod background;
 mod clock;
 mod credentials;
 mod external;
@@ -78,6 +79,8 @@ enum Action {
     ViewPly(usize),
     /// Engine match: the player takes over MyChess's side.
     TakeOver,
+    /// Back to the game going on in the background.
+    ResumeParked,
     /// The NNUE training screen (desktop).
     OpenTraining,
     /// Game review (score out of 100, errors, better moves).
@@ -310,6 +313,9 @@ struct App {
     analyse_when_loaded: bool,
     /// Date of the history game asked for (as the server gives it).
     loaded_history_date: Option<String>,
+    /// A local game going on in the background while another game is on
+    /// the board (see background.rs).
+    parked: Option<Box<background::Parked>>,
 }
 
 /// The file the game being played is saved to.
@@ -637,6 +643,7 @@ impl App {
             bg_analyses: Vec::new(),
             analyse_when_loaded: false,
             loaded_history_date: None,
+            parked: None,
         }
     }
 
@@ -671,16 +678,20 @@ impl App {
         self.review = None;
         self.ai = None; // a running search is stopped and its result dropped
         self.anim = None;
-        *self.stats.lock().unwrap() = None;
-        *self.ext_stats.lock().unwrap() = None;
-        *self.own_stats.lock().unwrap() = None;
         self.ended_at = None;
-        // Clearing waits for a stopped search to release the engine, so do it
-        // off the UI thread.
-        for searcher in [self.searcher.clone(), self.own_searcher.clone()] {
-            std::thread::spawn(move || searcher.lock().unwrap().clear());
+        // The engines and their statistics belong to the game playing in
+        // the background, if there is one: left alone.
+        if self.parked.is_none() {
+            *self.stats.lock().unwrap() = None;
+            *self.ext_stats.lock().unwrap() = None;
+            *self.own_stats.lock().unwrap() = None;
+            // Clearing waits for a stopped search to release the engine, so
+            // do it off the UI thread.
+            for searcher in [self.searcher.clone(), self.own_searcher.clone()] {
+                std::thread::spawn(move || searcher.lock().unwrap().clear());
+            }
+            self.stockfish_new_game.store(true, Ordering::Relaxed);
         }
-        self.stockfish_new_game.store(true, Ordering::Relaxed);
         self.clock = self.tc.map(Clock::new);
         self.resigned = None;
         self.flagged = None;
@@ -693,6 +704,7 @@ impl App {
 
     /// Starts a series with the setup's choices.
     fn start_series(&mut self, s: Setup) {
+        self.drop_parked();
         self.rival = s.rival;
         self.tc = s.tc;
         self.human = s.human;
@@ -855,6 +867,13 @@ impl App {
     /// Per-frame bookkeeping: clocks, flag fall, recording finished games.
     fn tick(&mut self) {
         let now = get_time();
+        self.tick_board(now);
+        self.tick_app(now);
+    }
+
+    /// The game's own bookkeeping: clocks, flag fall, recording it once
+    /// finished, the next game of an engine match.
+    fn tick_board(&mut self, now: f64) {
         // Online, the server runs the clocks and decides the flag falls.
         if self.result().is_none() && self.mode != Mode::Online {
             if let Some(c) = self.clock.as_mut() {
@@ -896,6 +915,10 @@ impl App {
                 self.next_game();
             }
         }
+    }
+
+    /// The rest of the per-frame bookkeeping (not tied to one game).
+    fn tick_app(&mut self, now: f64) {
         // A training round finished: its network is the one to play with now.
         let fresh_net = self.training.new_net.lock().unwrap().take();
         if let Some((net, generation)) = fresh_net {
@@ -1096,6 +1119,7 @@ impl App {
                 self.tab = t;
             }
             Action::OpenSaved(i) => self.open_saved(i),
+            Action::ResumeParked => self.resume_parked(),
             Action::AnalyseSaved(i) => {
                 if let Some(info) = self.shown_saved_games().get(i).cloned() {
                     self.analyse_saved_in_background(&info);
@@ -1136,6 +1160,7 @@ impl App {
                 }
             }
             Action::Rematch => {
+                self.drop_parked();
                 if self.mode == Mode::Saved {
                     self.mode = Mode::VsComputer;
                 }
@@ -1146,6 +1171,7 @@ impl App {
                 self.tab = Tab::Game;
             }
             Action::TwoPlayers => {
+                self.drop_parked();
                 self.autoplay = false;
                 self.mode = Mode::TwoPlayers;
                 self.new_game();
@@ -1407,8 +1433,10 @@ impl App {
                         }
                     }
                     let e = guard.as_mut().unwrap();
+                    // Analyses share the engine between two moves: its
+                    // options are set again when they changed.
+                    e.configure(strength, threads, external::SF_HASH_MB);
                     if new_game.swap(false, Ordering::Relaxed) {
-                        e.configure(strength, threads, 64);
                         e.new_game();
                     }
                     let m = e.think(&moves, &go, &stop, &stats, &pos);
@@ -3550,6 +3578,7 @@ async fn main() {
         ui::begin_text_frame();
         app.update_online();
         app.tick();
+        app.tick_parked();
         app.update_review();
         let overlay_open = (app.tab == Tab::Analysis && app.review_open())
             || app.setup.is_some()
