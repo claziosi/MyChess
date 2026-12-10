@@ -340,8 +340,8 @@ impl App {
         }
 
         // Online: the opponent's offers (draw, takeback...) above the moves.
-        if self.mode == Mode::Online && !self.online.session.offers.is_empty() {
-            let n = self.online.session.offers.len().min(2) as f32;
+        if self.mode == Mode::Online && !self.online.lobby().offers.is_empty() {
+            let n = self.online.lobby().offers.len().min(2) as f32;
             let h = n * u * 2.5;
             let (_, a) =
                 self.draw_offer_cards(Rect::new(area.x, nav.y - gap - h, area.w, 0.0), u, gfx, 2);
