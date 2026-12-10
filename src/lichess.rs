@@ -673,6 +673,11 @@ impl Session {
         self.state == ConnState::Online
     }
 
+    /// The token of the connection (to remember it under the account).
+    pub fn token(&self) -> Option<String> {
+        self.http.token.clone()
+    }
+
     pub fn seeking(&self) -> bool {
         self.seek_stop.is_some()
     }
