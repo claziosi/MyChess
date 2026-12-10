@@ -192,6 +192,11 @@ Le même onglet **En ligne** propose aussi [Lichess](https://lichess.org) (choix
   jeton », droits `board:play bot:play challenge:read challenge:write msg:write`),
   mémorisé comme le mot de passe FICS si on le demande ; ou sans compte pour
   observer et consulter ;
+- **comptes mémorisés** (Lichess et FICS) : un bouton par compte pour se
+  connecter en un clic, « × » pour l'oublier (jeton ou mot de passe effacé) ;
+  le formulaire (jeton, mot de passe) reste replié derrière « Ajouter un
+  compte ». Les noms sont dans `profiles.txt`, les secrets dans le stockage
+  sécurisé ;
 - **Défis** reçus, filtrés comme les offres FICS (cadence, classée/amicale, Elo,
   échecs classiques seuls, sans BOT) ; un clic accepte. Lichess ne publie pas
   la liste de ses offres : on cherche un adversaire depuis « Créer » ;

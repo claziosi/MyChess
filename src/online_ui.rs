@@ -112,6 +112,58 @@ fn stepper(
 }
 
 impl App {
+    /// One button per remembered account (one-click login), each with a
+    /// "×" to forget it. Returns the height used.
+    fn draw_profiles(&self, at: Rect, u: f32, gfx: &Gfx) -> (f32, Option<Action>) {
+        let o = &self.online;
+        let names = if o.is_lichess() {
+            &o.lichess_profiles
+        } else {
+            &o.fics_profiles
+        };
+        if names.is_empty() {
+            return (0.0, None);
+        }
+        let mut out = None;
+        let fs = (u * 0.9).round();
+        let small = (u * 0.78).round();
+        text(
+            "Comptes mémorisés : un clic pour se connecter",
+            at.x,
+            at.y + small,
+            &gfx.fonts.regular,
+            small,
+            MUTED,
+        );
+        let bh = u * 2.2;
+        let xw = bh * 0.9;
+        let mut flow = Flow::new(at.x, at.y + u * 1.3, at.w, bh, u * 0.4);
+        for (i, name) in names.iter().enumerate() {
+            let label = name.clone();
+            let w = (text_width(&label, &gfx.fonts.bold, fs) + u * 2.0).min(at.w - xw);
+            let r = flow.next(w + xw);
+            if button(
+                Rect::new(r.x, r.y, w, r.h),
+                &label,
+                &gfx.fonts.bold,
+                fs,
+                true,
+            ) {
+                out = act(OA::Profile(i));
+            }
+            if button(
+                Rect::new(r.x + w, r.y, xw, r.h),
+                "×",
+                &gfx.fonts.regular,
+                fs,
+                false,
+            ) {
+                out = act(OA::ForgetProfile(i));
+            }
+        }
+        (flow.bottom() - at.y + u * 0.8, out)
+    }
+
     pub fn draw_online_tab(&mut self, area: Rect, u: f32, gfx: &Gfx) -> Option<Action> {
         let state = self.online.lobby().state.clone();
         // Title and connection status.
@@ -188,6 +240,61 @@ impl App {
             }
         }
         y = flow.bottom() + u * 0.7;
+        if !busy {
+            let (h, a) = self.draw_profiles(Rect::new(area.x, y, area.w, 0.0), u, gfx);
+            y += h;
+            out = a.or(out);
+            let li = self.online.is_lichess();
+            let has = if li {
+                !self.online.lichess_profiles.is_empty()
+            } else {
+                !self.online.fics_profiles.is_empty()
+            };
+            if has {
+                // Accounts remembered: their buttons only, the login form
+                // (token, password) folds away until "Ajouter un compte".
+                let adding = self.online.adding_account;
+                if let (ConnState::Failed(why), false) = (state, adding) {
+                    for l in wrap(why, &gfx.fonts.bold, small, area.w) {
+                        text(&l, area.x, y + small, &gfx.fonts.bold, small, RED);
+                        y += small * 1.4;
+                    }
+                    y += u * 0.3;
+                }
+                let bh = u * 2.2;
+                let half = (area.w - u * 0.5) / 2.0;
+                if button(
+                    Rect::new(area.x, y, half, bh),
+                    if adding {
+                        "Masquer"
+                    } else {
+                        "Ajouter un compte"
+                    },
+                    &gfx.fonts.regular,
+                    small,
+                    false,
+                ) {
+                    out = act(OA::AddAccount);
+                }
+                if button(
+                    Rect::new(area.x + half + u * 0.5, y, half, bh),
+                    if li {
+                        "Sans compte"
+                    } else {
+                        "Jouer en invité"
+                    },
+                    &gfx.fonts.regular,
+                    small,
+                    false,
+                ) {
+                    out = act(OA::Guest);
+                }
+                y += bh + u * 0.9;
+                if !adding {
+                    return out;
+                }
+            }
+        }
         if self.online.is_lichess() {
             return self
                 .draw_lichess_login(
