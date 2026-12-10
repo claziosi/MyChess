@@ -2,6 +2,10 @@
 //! written in Rust with macroquad. All rules live in the `chess-engine` crate;
 //! this crate handles layout, input and rendering.
 
+// Windows: link as a GUI application so that launching MyChess does not open
+// a console window next to the game. Debug builds keep the console for logs.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod assets;
 mod clock;
 mod credentials;
