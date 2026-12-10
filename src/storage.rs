@@ -166,7 +166,7 @@ pub fn game_from_pgn(pgn: &str) -> Game {
     game
 }
 
-fn summary(path: &Path, text: &str) -> SavedGame {
+pub fn summary(path: &Path, text: &str) -> SavedGame {
     let t = tags(text);
     SavedGame {
         path: path.to_path_buf(),

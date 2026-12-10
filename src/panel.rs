@@ -980,11 +980,6 @@ impl App {
         y += u * 2.6;
 
         let games = self.shown_saved_games();
-        let me = |name: &str| {
-            name == "Joueur"
-                || (!self.online.user.text.is_empty()
-                    && name.eq_ignore_ascii_case(&self.online.user.text))
-        };
         let lh = u * 3.3;
         let rows = (((bottom - y) / lh).floor() as usize).max(1);
         let pager = games.len() > rows;
@@ -1025,9 +1020,9 @@ impl App {
                 rounded_outline(r, u * 0.4, 1.5, BRASS);
             }
             // Result: won / lost when one of the players is us.
-            let mine = if me(&g.white) && !me(&g.black) {
+            let mine = if self.is_me(&g.white) && !self.is_me(&g.black) {
                 Some(Side::White)
-            } else if me(&g.black) && !me(&g.white) {
+            } else if self.is_me(&g.black) && !self.is_me(&g.white) {
                 Some(Side::Black)
             } else {
                 None
@@ -1108,6 +1103,30 @@ impl App {
                 text(&sc, x, r.y + u * 2.4, &gfx.fonts.bold, small, BRASS);
                 sw = scw + lw + u * 0.6;
             }
+            // Not analysed yet: a button starts the analysis from here.
+            let mut analyse_hit = false;
+            if let Some(p) = self.bg_progress(&g.path) {
+                let t = format!("Analyse… {} %", (p * 100.0).round() as u32);
+                let tw = text_width(&t, &gfx.fonts.bold, small);
+                text(
+                    &t,
+                    r.x + r.w - tw - u * 0.6,
+                    r.y + u * 2.4,
+                    &gfx.fonts.bold,
+                    small,
+                    BRASS,
+                );
+                sw = tw + u * 0.6;
+            } else if g.analysis.is_none() && g.moves >= 1 {
+                let label = "Analyser";
+                let bw = text_width(label, &gfx.fonts.regular, small) + u * 1.6;
+                let b = Rect::new(r.x + r.w - bw - u * 0.4, r.y + u * 1.55, bw, u * 1.35);
+                analyse_hit = b.contains(mouse);
+                if chip(b, label, &gfx.fonts.regular, small, false) {
+                    out = Some(Action::AnalyseSaved(i));
+                }
+                sw = bw + u * 0.6;
+            }
             let line = ellipsize(
                 &info.join(" · "),
                 &gfx.fonts.regular,
@@ -1122,7 +1141,7 @@ impl App {
                 small,
                 MUTED,
             );
-            if hover && released {
+            if hover && released && !analyse_hit {
                 out = Some(Action::OpenSaved(i));
             }
             y += lh;

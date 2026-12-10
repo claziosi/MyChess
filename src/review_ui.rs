@@ -75,6 +75,61 @@ pub struct ReviewState {
     names: [String; 2],
 }
 
+/// An analysis of a saved game running in the background.
+pub struct BgAnalysis {
+    path: std::path::PathBuf,
+    game: Game,
+    analyser: Analyser,
+    depth: Depth,
+    label: String,
+    job: Job,
+}
+
+/// The review of `game` from the evaluations of its positions.
+fn build_review(game: &Game, evals: &[PosEval]) -> Review {
+    let start = *game.position_at(0);
+    let moves = game.moves().to_vec();
+    let book = |i: usize| {
+        i < 30
+            && chess_engine::book::book_moves(game.position_at(i))
+                .iter()
+                .any(|(m, _)| *m == moves[i])
+    };
+    review::review(&start, &moves, evals, book)
+}
+
+/// What is kept of an analysis (see `storage::SavedAnalysis`).
+fn analysis_record(
+    game: &Game,
+    evals: &[PosEval],
+    r: &Review,
+    analyser: Analyser,
+    depth: Depth,
+    label: String,
+) -> storage::SavedAnalysis {
+    let eval_text = |e: Eval| match e {
+        Eval::Cp(c) => format!("cp:{c}"),
+        Eval::Mate(m) => format!("mat:{m}"),
+    };
+    storage::SavedAnalysis {
+        label,
+        analyser: prefs::name_of(analyser, &prefs::ANALYSERS).to_string(),
+        depth: prefs::name_of(depth, &prefs::DEPTHS).to_string(),
+        moves: game.moves().iter().map(|m| m.to_uci()).collect(),
+        scores: (r.white.score, r.black.score),
+        evals: evals
+            .iter()
+            .map(|e| {
+                (
+                    eval_text(e.eval),
+                    e.best.map_or(String::new(), |m| m.to_uci()),
+                    e.pv.iter().map(|m| m.to_uci()).collect(),
+                )
+            })
+            .collect(),
+    }
+}
+
 impl ReviewState {
     /// The analyser and depth chosen (kept in the preferences).
     pub fn choice(&self) -> (Analyser, Depth) {
@@ -232,7 +287,10 @@ impl App {
     /// people, with some moves).
     pub fn can_review(&self) -> bool {
         self.game.ply_count() >= 2
-            && (self.is_over() || matches!(self.mode, Mode::TwoPlayers | Mode::Saved))
+            && (self.is_over()
+                || matches!(self.mode, Mode::TwoPlayers | Mode::Saved)
+                || (self.mode == Mode::Online
+                    && self.online.game.as_ref().is_some_and(|g| g.archived)))
             && self.ai.is_none()
     }
 
@@ -282,27 +340,29 @@ impl App {
         matches!(self.review.as_ref().map(|r| &r.phase), Some(Phase::Done(_)))
     }
 
-    pub fn start_review(&mut self) {
+    /// Starts analysing `game` in the background (one evaluation per
+    /// position). Returns the job and the engine's label.
+    fn spawn_analysis(
+        &self,
+        game: &Game,
+        analyser: Analyser,
+        depth: Depth,
+    ) -> Result<(Job, String), String> {
         let net = self.engine_net();
-        let Some(st) = self.review.as_mut() else {
-            return;
-        };
-        let moves = self.game.moves().to_vec();
-        let positions: Vec<Position> = (0..=moves.len())
-            .map(|i| *self.game.position_at(i))
-            .collect();
+        let moves = game.moves().to_vec();
+        let positions: Vec<Position> = (0..=moves.len()).map(|i| *game.position_at(i)).collect();
         let total = positions.len();
         let done = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
-        let ms = st.depth.millis();
+        let ms = depth.millis();
         let threads = self.threads;
-        st.engine_label = match st.analyser {
-            Analyser::MyChess => format!("MyChess · {}", st.depth.label().to_lowercase()),
-            Analyser::Stockfish => format!("Stockfish · {}", st.depth.label().to_lowercase()),
+        let label = match analyser {
+            Analyser::MyChess => format!("MyChess · {}", depth.label().to_lowercase()),
+            Analyser::Stockfish => format!("Stockfish · {}", depth.label().to_lowercase()),
         };
         let (d, s) = (done.clone(), stop.clone());
-        match st.analyser {
+        match analyser {
             Analyser::MyChess => {
                 std::thread::spawn(move || {
                     let mut searcher = Searcher::new(64);
@@ -330,8 +390,7 @@ impl App {
             }
             Analyser::Stockfish => {
                 let Some(source) = self.stockfish_source.clone() else {
-                    st.phase = Phase::Failed("Stockfish n'est pas disponible.".into());
-                    return;
+                    return Err("Stockfish n'est pas disponible.".into());
                 };
                 let engine = self.stockfish.clone();
                 // The next game against Stockfish sets its options again.
@@ -376,12 +435,45 @@ impl App {
                 });
             }
         }
-        st.phase = Phase::Running(Job {
-            rx,
-            done,
-            total,
-            stop,
-        });
+        Ok((
+            Job {
+                rx,
+                done,
+                total,
+                stop,
+            },
+            label,
+        ))
+    }
+
+    pub fn start_review(&mut self) {
+        // A game from an online history (or observed): kept in "Parties"
+        // first, so its analysis is kept with it.
+        if self.mode == Mode::Online && self.game_file().is_none() && !self.online_busy() {
+            let choice = self.review.as_ref().map(|s| s.choice());
+            if self.keep_online_game() {
+                self.open_review_with(false);
+                if let (Some(st), Some((a, d))) = (self.review.as_mut(), choice) {
+                    st.analyser = a;
+                    st.depth = d;
+                }
+                self.tab = Tab::Analysis;
+            }
+        }
+        let Some((analyser, depth)) = self.review.as_ref().map(|st| (st.analyser, st.depth)) else {
+            return;
+        };
+        let res = self.spawn_analysis(&self.game, analyser, depth);
+        let Some(st) = self.review.as_mut() else {
+            return;
+        };
+        match res {
+            Ok((job, label)) => {
+                st.engine_label = label;
+                st.phase = Phase::Running(job);
+            }
+            Err(e) => st.phase = Phase::Failed(e),
+        }
     }
 
     /// Collects the finished analysis (called every frame).
@@ -399,15 +491,7 @@ impl App {
         };
         match res {
             Ok(evals) => {
-                let start = *self.game.position_at(0);
-                let moves = self.game.moves().to_vec();
-                let book = |i: usize| {
-                    i < 30
-                        && chess_engine::book::book_moves(self.game.position_at(i))
-                            .iter()
-                            .any(|(m, _)| *m == moves[i])
-                };
-                let r = review::review(&start, &moves, &evals, book);
+                let r = build_review(&self.game, &evals);
                 let (analyser, depth, label) = (st.analyser, st.depth, st.engine_label.clone());
                 st.phase = Phase::Done(Box::new(r));
                 self.save_review(&evals, analyser, depth, label);
@@ -425,31 +509,81 @@ impl App {
         let Some(Phase::Done(r)) = self.review.as_ref().map(|s| &s.phase) else {
             return;
         };
-        let eval_text = |e: Eval| match e {
-            Eval::Cp(c) => format!("cp:{c}"),
-            Eval::Mate(m) => format!("mat:{m}"),
-        };
-        let a = storage::SavedAnalysis {
-            label,
-            analyser: prefs::name_of(analyser, &prefs::ANALYSERS).to_string(),
-            depth: prefs::name_of(depth, &prefs::DEPTHS).to_string(),
-            moves: self.game.moves().iter().map(|m| m.to_uci()).collect(),
-            scores: (r.white.score, r.black.score),
-            evals: evals
-                .iter()
-                .map(|e| {
-                    (
-                        eval_text(e.eval),
-                        e.best.map_or(String::new(), |m| m.to_uci()),
-                        e.pv.iter().map(|m| m.to_uci()).collect(),
-                    )
-                })
-                .collect(),
-        };
+        let a = analysis_record(&self.game, evals, r, analyser, depth, label);
         if storage::write_analysis(&path, &a).is_err() {
             self.toast = Some(("Impossible d'enregistrer l'analyse".into(), get_time()));
         }
         self.saved_games = None;
+    }
+
+    /// "Parties" tab: analyses a saved game in the background (several can
+    /// run at once; Stockfish takes them one after the other).
+    pub fn analyse_saved_in_background(&mut self, info: &storage::SavedGame) {
+        if self.bg_analyses.iter().any(|b| b.path == info.path) {
+            return;
+        }
+        let Ok(text) = std::fs::read_to_string(&info.path) else {
+            return;
+        };
+        let game = storage::game_from_pgn(&text);
+        if game.ply_count() < 2 {
+            return;
+        }
+        let (analyser, depth) = match self.review_choice {
+            Some((Analyser::Stockfish, d)) if self.stockfish_source.is_none() => {
+                (Analyser::MyChess, d)
+            }
+            Some(c) => c,
+            None if self.stockfish_source.is_some() => (Analyser::Stockfish, Depth::Normal),
+            None => (Analyser::MyChess, Depth::Normal),
+        };
+        match self.spawn_analysis(&game, analyser, depth) {
+            Ok((job, label)) => self.bg_analyses.push(BgAnalysis {
+                path: info.path.clone(),
+                game,
+                analyser,
+                depth,
+                label,
+                job,
+            }),
+            Err(e) => self.toast = Some((e, get_time())),
+        }
+    }
+
+    /// Progress (0..=1) of the background analysis of a saved game.
+    pub fn bg_progress(&self, path: &std::path::Path) -> Option<f32> {
+        self.bg_analyses
+            .iter()
+            .find(|b| b.path == path)
+            .map(|b| b.job.done.load(Ordering::Relaxed) as f32 / b.job.total.max(1) as f32)
+    }
+
+    /// Saves the background analyses that finished (called every frame).
+    pub fn update_bg_analyses(&mut self) {
+        let mut k = 0;
+        while k < self.bg_analyses.len() {
+            let res = match self.bg_analyses[k].job.rx.try_recv() {
+                Ok(r) => r,
+                Err(TryRecvError::Empty) => {
+                    k += 1;
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => Err("L'analyse s'est interrompue.".into()),
+            };
+            let b = self.bg_analyses.remove(k);
+            match res {
+                Ok(evals) => {
+                    let r = build_review(&b.game, &evals);
+                    let a = analysis_record(&b.game, &evals, &r, b.analyser, b.depth, b.label);
+                    if storage::write_analysis(&b.path, &a).is_err() {
+                        self.toast =
+                            Some(("Impossible d'enregistrer l'analyse".into(), get_time()));
+                    }
+                    self.saved_games = None;
+                }
+                Err(e) => self.toast = Some((e, get_time())),
+            }
+        }
     }
 
     /// Shows the saved analysis of the game on the board, if it has one for
@@ -487,14 +621,7 @@ impl App {
                 pv: line,
             });
         }
-        let start = *self.game.position_at(0);
-        let book = |i: usize| {
-            i < 30
-                && chess_engine::book::book_moves(self.game.position_at(i))
-                    .iter()
-                    .any(|(m, _)| *m == moves[i])
-        };
-        let r = review::review(&start, &moves, &evals, book);
+        let r = build_review(&self.game, &evals);
         self.review = Some(ReviewState {
             analyser: prefs::pick(&a.analyser, &prefs::ANALYSERS).unwrap_or(Analyser::MyChess),
             depth: prefs::pick(&a.depth, &prefs::DEPTHS).unwrap_or(Depth::Normal),

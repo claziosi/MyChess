@@ -6,6 +6,16 @@ use super::*;
 use crate::storage::{self, GameKind, SavedGame};
 
 impl App {
+    /// The name is ours: "Joueur" against the computer, our handle on FICS
+    /// or Lichess.
+    pub fn is_me(&self, name: &str) -> bool {
+        let same = |h: &str| !h.is_empty() && name.eq_ignore_ascii_case(h);
+        name == "Joueur"
+            || same(&self.online.user.text)
+            || same(&self.online.session.me)
+            || same(&self.online.lichess.me)
+    }
+
     /// The server of the online game on the board.
     pub fn online_kind(&self) -> GameKind {
         if self.online.game.as_ref().is_some_and(|g| g.lichess) {
@@ -134,6 +144,74 @@ impl App {
         let Some(info) = self.shown_saved_games().get(index).cloned() else {
             return;
         };
+        self.open_saved_info(info);
+    }
+
+    /// Keeps the online game shown (a game of a history, or a finished
+    /// observed one) in "Parties" and shows it as a saved game: its
+    /// analysis is then kept with it. Returns false if it couldn't be saved.
+    pub fn keep_online_game(&mut self) -> bool {
+        let Some(g) = self.online.game.clone() else {
+            return false;
+        };
+        if self.mode != Mode::Online || self.game.ply_count() == 0 {
+            return false;
+        }
+        let kind = self.online_kind();
+        let mut extra = vec![
+            ("MyChessMode", kind.tag().to_string()),
+            ("Round", "-".to_string()),
+        ];
+        if kind == GameKind::Lichess {
+            extra.push(("Site", "lichess.org".to_string()));
+        }
+        // The date of the history entry ("2026-12-10"), else today.
+        let date = self
+            .loaded_history_date
+            .clone()
+            .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-')
+            .map_or_else(|| series::now_stamps().0, |d| d.replace('-', "."));
+        extra.push(("Date", date));
+        if g.base_min > 0 || g.inc_secs > 0 {
+            extra.push(("TimeControl", format!("{}+{}", g.base_min * 60, g.inc_secs)));
+        }
+        let pgn = self.game_pgn_with(&extra);
+        // Already kept (same players and moves): that file.
+        let moves = self.game.moves().to_vec();
+        let existing = storage::list_games().into_iter().find(|s| {
+            s.kind == Some(kind)
+                && s.white == g.white
+                && s.black == g.black
+                && std::fs::read_to_string(&s.path)
+                    .is_ok_and(|t| storage::game_from_pgn(&t).moves() == moves.as_slice())
+        });
+        let path = match existing {
+            Some(s) => s.path,
+            None => {
+                let Some(path) = storage::new_game_path(kind, &g.white, &g.black) else {
+                    return false;
+                };
+                if storage::write_game(&path, &pgn).is_err() {
+                    self.toast = Some((
+                        "Impossible d'enregistrer la partie dans le dossier de MyChess".into(),
+                        get_time(),
+                    ));
+                    return false;
+                }
+                path
+            }
+        };
+        self.saved_games = None;
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return false;
+        };
+        let info = storage::summary(&path, &text);
+        self.open_saved_info(info);
+        true
+    }
+
+    /// Puts a saved game on the board.
+    pub fn open_saved_info(&mut self, info: SavedGame) {
         let Ok(text) = std::fs::read_to_string(&info.path) else {
             self.toast = Some(("Impossible de lire cette partie".into(), get_time()));
             self.saved_games = None;
@@ -153,11 +231,7 @@ impl App {
         };
         // Our side at the bottom: "Joueur" against the computer, our handle
         // online.
-        let me = |name: &str| {
-            name == "Joueur"
-                || (!self.online.user.text.is_empty()
-                    && name.eq_ignore_ascii_case(&self.online.user.text))
-        };
+        let me = |name: &str| self.is_me(name);
         let human = if me(&info.black) && !me(&info.white) {
             Side::Black
         } else {
