@@ -432,6 +432,7 @@ impl App {
             self.result_dismissed = false;
             self.ended_at = None;
             self.recorded = true; // not part of a local series
+            self.game_serial += 1; // a new file for the automatic save
             self.reset_selection();
             self.online.premove = None;
             self.online.engine_job = None;

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 const SERVICE: &str = "MyChess FICS";
 
 /// Folder for the app's private settings.
-fn config_dir() -> Option<PathBuf> {
+pub fn config_dir() -> Option<PathBuf> {
     if cfg!(target_os = "android") {
         // The app's own internal storage (private to the app; the package
         // name is the one of Cargo.toml's Android section).

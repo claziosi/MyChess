@@ -75,6 +75,13 @@ pub struct ReviewState {
     names: [String; 2],
 }
 
+impl ReviewState {
+    /// The analyser and depth chosen (kept in the preferences).
+    pub fn choice(&self) -> (Analyser, Depth) {
+        (self.analyser, self.depth)
+    }
+}
+
 /// Colour of a move class (chess.com-like palette).
 pub fn class_color(c: MoveClass) -> Color {
     match c {
@@ -225,7 +232,7 @@ impl App {
     /// people, with some moves).
     pub fn can_review(&self) -> bool {
         self.game.ply_count() >= 2
-            && (self.is_over() || self.mode == Mode::TwoPlayers)
+            && (self.is_over() || matches!(self.mode, Mode::TwoPlayers | Mode::Saved))
             && self.ai.is_none()
     }
 
@@ -233,14 +240,18 @@ impl App {
         if !self.can_review() {
             return;
         }
-        let analyser = if self.stockfish_source.is_some() {
-            Analyser::Stockfish
-        } else {
-            Analyser::MyChess
+        let (analyser, depth) = match self.review_choice {
+            // The last choice, Stockfish only where this build has it.
+            Some((Analyser::Stockfish, d)) if self.stockfish_source.is_none() => {
+                (Analyser::MyChess, d)
+            }
+            Some(c) => c,
+            None if self.stockfish_source.is_some() => (Analyser::Stockfish, Depth::Normal),
+            None => (Analyser::MyChess, Depth::Normal),
         };
         self.review = Some(ReviewState {
             analyser,
-            depth: Depth::Normal,
+            depth,
             phase: Phase::Setup,
             engine_label: String::new(),
             names: self.review_names(),

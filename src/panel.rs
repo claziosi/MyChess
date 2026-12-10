@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::icons::{draw_icon, icon_button, nav_button, Icon};
+use crate::storage::{self, GameKind};
 use crate::wood::BoardTheme;
 
 /// Tabs of the toolbar.
@@ -705,6 +706,18 @@ impl App {
                 ));
             }
             Mode::TwoPlayers => lines.push(("Mode", "deux joueurs".to_string())),
+            Mode::Saved => {
+                if let Some(o) = self.opened.as_ref() {
+                    if let Some(k) = o.info.kind {
+                        lines.push(("Partie", k.label().to_string()));
+                    }
+                    lines.push(("Blancs", o.info.white.clone()));
+                    lines.push(("Noirs", o.info.black.clone()));
+                    if !o.info.date.is_empty() {
+                        lines.push(("Date", o.info.date.replace('.', "/")));
+                    }
+                }
+            }
             Mode::Online => {
                 lines.push(("Partie", self.online_title()));
                 lines.push(("Blancs", self.online_player(Side::White).0));
@@ -837,6 +850,7 @@ impl App {
                 match self.mode {
                     Mode::VsComputer => format!("Contre {}, mêmes réglages", self.rival_name()),
                     Mode::TwoPlayers => "Une nouvelle partie à deux".to_string(),
+                    Mode::Saved => format!("Contre {}", self.rival_name_setup()),
                     Mode::Online => "Revanche en ligne contre le même adversaire".to_string(),
                 },
                 Action::Rematch,
@@ -917,107 +931,223 @@ impl App {
     }
 
     fn draw_games_tab(&mut self, area: Rect, u: f32, gfx: &Gfx) -> Option<Action> {
-        let mut y = self.tab_title("Parties de la série", area, u, gfx);
+        let mut y = self.tab_title("Parties", area, u, gfx);
         let fs = (u * 0.9).round();
+        let small = (u * 0.75).round().max(pt(9.0));
         let mut out = None;
-        let save = series::save_dir();
-        let bottom = if save.is_some() {
-            area.y + area.h - u * 2.4 - u * 2.2
-        } else {
-            area.y + area.h
-        };
-        if self.mode == Mode::VsComputer {
+        let mouse = mouse();
+        let released = is_mouse_button_released(MouseButton::Left);
+        let series_button =
+            self.mode == Mode::VsComputer && self.series.length > 1 && series::save_dir().is_some();
+        let mut bottom = area.y + area.h - u * 1.6;
+        if series_button {
+            bottom -= u * 2.8;
+        }
+        // The series being played against the computer.
+        if self.mode == Mode::VsComputer && self.series.length > 1 {
             let head = format!(
-                "{} · {} partie{} · {}",
+                "Série en cours : {} · partie {}/{} · {}",
                 self.rival_name(),
+                self.game_number(),
                 self.series.length,
-                if self.series.length > 1 { "s" } else { "" },
                 self.series.score_label()
             );
             let hs = fit_size(&head, &gfx.fonts.bold, fs, area.w);
             text(&head, area.x, y, &gfx.fonts.bold, hs, IVORY);
             y += u * 1.0;
         }
-        let tag = |pgn: &str, name: &str| -> String {
-            let key = format!("[{name} \"");
-            pgn.find(&key)
-                .and_then(|i| {
-                    let rest = &pgn[i + key.len()..];
-                    rest.find('"').map(|j| rest[..j].to_string())
-                })
-                .unwrap_or_default()
-        };
-        let lh = u * 2.3;
-        let mut rows: Vec<(String, String, Color)> = self
-            .series
-            .records
+
+        // Kind of games shown.
+        let filters: [(Option<GameKind>, &str); 5] = [
+            (None, "Toutes"),
+            (Some(GameKind::Computer), "Ordinateur"),
+            (Some(GameKind::TwoPlayers), "2 joueurs"),
+            (Some(GameKind::Fics), "FICS"),
+            (Some(GameKind::Lichess), "Lichess"),
+        ];
+        let gap = u * 0.35;
+        let cw = (area.w - gap * 4.0) / 5.0;
+        let cs = filters
             .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let (res, color) = match r.outcome {
-                    Outcome::Win => ("Gain", Color::new(0.47, 0.71, 0.24, 1.0)),
-                    Outcome::Loss => ("Perte", Color::new(0.86, 0.38, 0.38, 1.0)),
-                    Outcome::Draw => ("Nulle", MUTED),
-                };
-                (
-                    format!(
-                        "{}. {} – {}",
-                        i + 1,
-                        tag(&r.pgn, "White"),
-                        tag(&r.pgn, "Black")
-                    ),
-                    format!("{res} · {}", tag(&r.pgn, "Result")),
-                    color,
-                )
-            })
-            .collect();
-        if !self.recorded {
-            rows.push((
-                format!("{}. Partie en cours", self.series.records.len() + 1),
-                match self.game.ply_count().div_ceil(2) {
-                    0 => "aucun coup".to_string(),
-                    1 => "1 coup".to_string(),
-                    n => format!("{n} coups"),
-                },
-                BRASS,
-            ));
-        }
-        y += u * 0.4;
-        for (left, right, color) in rows {
-            if y + lh > bottom {
-                break;
+            .map(|(_, l)| fit_size(l, &gfx.fonts.regular, u * 0.8, cw * 0.9))
+            .fold(u * 0.8, f32::min);
+        for (k, (kind, label)) in filters.into_iter().enumerate() {
+            let r = Rect::new(area.x + k as f32 * (cw + gap), y, cw, u * 1.9);
+            if chip(r, label, &gfx.fonts.regular, cs, self.games_filter == kind) {
+                out = Some(Action::GamesFilter(kind));
             }
-            let r = Rect::new(area.x, y, area.w, lh - u * 0.3);
-            rounded_rect(r, u * 0.4, CARD_BG);
-            let rw = text_width(&right, &gfx.fonts.bold, fs);
-            let left = ellipsize(&left, &gfx.fonts.regular, fs, area.w - rw - u * 2.0);
+        }
+        y += u * 2.6;
+
+        let games = self.shown_saved_games();
+        let me = |name: &str| {
+            name == "Joueur"
+                || (!self.online.user.text.is_empty()
+                    && name.eq_ignore_ascii_case(&self.online.user.text))
+        };
+        let lh = u * 3.3;
+        let rows = (((bottom - y) / lh).floor() as usize).max(1);
+        let pager = games.len() > rows;
+        let rows = if pager {
+            (((bottom - y - u * 2.4) / lh).floor() as usize).max(1)
+        } else {
+            rows
+        };
+        let max_first = games.len().saturating_sub(rows);
+        if self.games_scroll > max_first {
+            self.games_scroll = max_first;
+        }
+        let first = self.games_scroll;
+        let list = Rect::new(area.x, y, area.w, rows as f32 * lh);
+        if list.contains(mouse) {
+            let w = mouse_wheel().1;
+            if w != 0.0 {
+                out = Some(Action::GamesScroll(if w > 0.0 { -1 } else { 1 }));
+            }
+        }
+        if games.is_empty() {
+            let msg = if self.games_filter.is_some() {
+                "Aucune partie de ce type pour l'instant."
+            } else {
+                "Aucune partie enregistrée pour l'instant."
+            };
+            text(msg, area.x, y + u * 1.0, &gfx.fonts.regular, fs, MUTED);
+            let hint = "Chaque partie jouée est enregistrée ici automatiquement.";
+            let hs = fit_size(hint, &gfx.fonts.regular, small, area.w);
+            text(hint, area.x, y + u * 2.2, &gfx.fonts.regular, hs, MUTED);
+        }
+        let opened = self.opened.as_ref().map(|o| o.info.path.clone());
+        for (i, g) in games.iter().enumerate().skip(first).take(rows) {
+            let r = Rect::new(area.x, y, area.w, lh - u * 0.35);
+            let hover = r.contains(mouse);
+            rounded_rect(r, u * 0.4, if hover { BUTTON_HOVER } else { CARD_BG });
+            if opened.as_ref() == Some(&g.path) {
+                rounded_outline(r, u * 0.4, 1.5, BRASS);
+            }
+            // Result: won / lost when one of the players is us.
+            let mine = if me(&g.white) && !me(&g.black) {
+                Some(Side::White)
+            } else if me(&g.black) && !me(&g.white) {
+                Some(Side::Black)
+            } else {
+                None
+            };
+            let winner = match g.result.as_str() {
+                "1-0" => Some(Some(Side::White)),
+                "0-1" => Some(Some(Side::Black)),
+                "1/2-1/2" => Some(None),
+                _ => None,
+            };
+            let (res, color) = match (winner, mine) {
+                (None, _) => ("En cours".to_string(), BRASS),
+                (Some(None), _) => ("Nulle".to_string(), MUTED),
+                (Some(Some(w)), Some(m)) if w == m => {
+                    ("Gain".to_string(), Color::new(0.47, 0.71, 0.24, 1.0))
+                }
+                (Some(Some(_)), Some(_)) => {
+                    ("Perte".to_string(), Color::new(0.86, 0.38, 0.38, 1.0))
+                }
+                (Some(Some(_)), None) => (g.result.clone(), IVORY),
+            };
+            let rw = text_width(&res, &gfx.fonts.bold, fs);
+            let names = format!("{} – {}", g.white, g.black);
+            let names = ellipsize(&names, &gfx.fonts.regular, fs, r.w - rw - u * 2.0);
             text(
-                &left,
+                &names,
                 r.x + u * 0.6,
-                r.y + r.h * 0.65,
+                r.y + u * 1.25,
                 &gfx.fonts.regular,
                 fs,
                 IVORY,
             );
             text(
-                &right,
+                &res,
                 r.x + r.w - rw - u * 0.6,
-                r.y + r.h * 0.65,
+                r.y + u * 1.25,
                 &gfx.fonts.bold,
                 fs,
                 color,
             );
+            let mut info: Vec<String> = Vec::new();
+            if let Some(k) = g.kind {
+                info.push(k.label().to_string());
+            }
+            if let Some((y, rest)) = g.date.split_once('.') {
+                if let Some((m, d)) = rest.split_once('.') {
+                    info.push(format!("{d}/{m}/{y}"));
+                }
+            }
+            info.push(match g.moves {
+                0 | 1 => format!("{} coup", g.moves),
+                n => format!("{n} coups"),
+            });
+            if let Some((b, inc)) = g.time_control.split_once('+') {
+                if let (Ok(b), Ok(inc)) = (b.parse::<u32>(), inc.parse::<u32>()) {
+                    info.push(
+                        TimeControl {
+                            base_secs: b,
+                            inc_secs: inc,
+                        }
+                        .label(),
+                    );
+                }
+            }
+            if !g.termination.is_empty() {
+                info.push(g.termination.clone());
+            }
+            let line = ellipsize(&info.join(" · "), &gfx.fonts.regular, small, r.w - u * 1.2);
+            text(
+                &line,
+                r.x + u * 0.6,
+                r.y + u * 2.4,
+                &gfx.fonts.regular,
+                small,
+                MUTED,
+            );
+            if hover && released {
+                out = Some(Action::OpenSaved(i));
+            }
             y += lh;
         }
-        if let Some(dir) = save {
-            let d = format!("Dossier : {}", dir.display());
-            let ds = fit_size(&d, &gfx.fonts.regular, u * 0.75, area.w).max(u * 0.6);
-            let d = ellipsize(&d, &gfx.fonts.regular, ds, area.w);
-            text(&d, area.x, bottom + u * 1.3, &gfx.fonts.regular, ds, MUTED);
+        if pager {
+            let py = list.y + list.h + u * 0.2;
+            let bw = (area.w - u * 0.6) / 3.0;
+            let prev = Rect::new(area.x, py, bw, u * 1.9);
+            let next = Rect::new(area.x + area.w - bw, py, bw, u * 1.9);
+            if first > 0 && chip(prev, "‹ Récentes", &gfx.fonts.regular, cs, false) {
+                out = Some(Action::GamesScroll(-(rows as i32)));
+            }
+            if first < max_first && chip(next, "Anciennes ›", &gfx.fonts.regular, cs, false) {
+                out = Some(Action::GamesScroll(rows as i32));
+            }
+            let pos = format!(
+                "{}–{} sur {}",
+                first + 1,
+                (first + rows).min(games.len()),
+                games.len()
+            );
+            text_in(
+                &pos,
+                Rect::new(prev.x + bw, py, area.w - 2.0 * bw, u * 1.9),
+                &gfx.fonts.regular,
+                small,
+                MUTED,
+                true,
+            );
+        }
+        if let Some(dir) = storage::games_dir() {
+            if DESKTOP {
+                let d = format!("Dossier : {}", dir.display());
+                let ds = fit_size(&d, &gfx.fonts.regular, small, area.w).max(u * 0.6);
+                let d = ellipsize(&d, &gfx.fonts.regular, ds, area.w);
+                text(&d, area.x, bottom + u * 1.1, &gfx.fonts.regular, ds, MUTED);
+            }
+        }
+        if series_button {
             let r = Rect::new(area.x, area.y + area.h - u * 2.4, area.w, u * 2.4);
             if button(
                 r,
-                "Sauver la partie et la série en PGN",
+                "Sauver la série dans un seul PGN",
                 &gfx.fonts.regular,
                 u * 0.95,
                 false,
