@@ -18,6 +18,16 @@ Android, iOS, Windows, macOS (et Linux).
   échiquiers (noyer, érable clair) et la résolution de rendu. Par défaut l'app
   dessine à la résolution optimale de l'écran (un point = un pixel réel, net sur
   Retina et écrans haute densité) ; des résolutions plus basses sont proposées.
+- **Parties enregistrées automatiquement** : chaque partie jouée est enregistrée
+  au fil des coups, un fichier PGN par partie, dans `Documents/MyChess/parties`
+  (stockage privé de l'app sur Android et iOS), avec son type dans le tag
+  `MyChessMode` : contre l'ordinateur, deux joueurs, en ligne sur FICS ou sur
+  Lichess. L'onglet Parties les liste (filtre par type, gain / perte / nulle) et
+  rouvre n'importe laquelle pour la rejouer ou l'analyser.
+- **Préférences conservées** entre deux lancements dans
+  `Documents/MyChess/reglages.txt` : pièces, échiquier, résolution, adversaire,
+  cadence, série, couleur, threads, NNUE, filtres et offres en ligne, moteur et
+  profondeur d'analyse.
 - Toutes les règles : coups légaux, roque, prise en passant, promotion (au choix),
   échec, mat, pat, règle des 50 coups, triple répétition, matériel insuffisant.
 - 10 adversaires avec leur personnalité et leur portrait, de Léo (≈ 600 Elo) à
