@@ -83,6 +83,9 @@ pub struct SavedGame {
     pub date: String,
     pub termination: String,
     pub time_control: String,
+    /// Time left on each clock ("white/black" in seconds) when the game
+    /// was last saved, for a game with clocks (tag MyChessClock).
+    pub clock: String,
     /// Full moves played.
     pub moves: usize,
     /// Scores out of 100 (White, Black) when the game was analysed.
@@ -149,6 +152,11 @@ fn san_tokens(pgn: &str) -> Vec<String> {
 }
 
 /// A game rebuilt from its PGN (moves the board doesn't accept stop it).
+/// Number of moves written in a game (half-moves).
+pub fn san_count(pgn: &str) -> usize {
+    san_tokens(pgn).len()
+}
+
 pub fn game_from_pgn(pgn: &str) -> Game {
     let t = tags(pgn);
     let mut game = match tag(&t, "FEN") {
@@ -177,6 +185,7 @@ pub fn summary(path: &Path, text: &str) -> SavedGame {
         date: tag(&t, "Date").to_string(),
         termination: tag(&t, "Termination").to_string(),
         time_control: tag(&t, "TimeControl").to_string(),
+        clock: tag(&t, "MyChessClock").to_string(),
         moves: san_tokens(text).len().div_ceil(2),
         analysis: analysis_scores(path),
     }
