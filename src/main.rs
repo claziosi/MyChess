@@ -3448,7 +3448,7 @@ async fn main() {
     if std::env::var("MYCHESS_FICS_AUTO").is_ok_and(|v| v == "guest") {
         app.apply(Action::Online(online::OnlineAction::Guest));
     }
-    // MYCHESS_LICHESS_AUTO=<token> (or "guest") connects to Lichess at
+    // MYCHESS_LICHESS_AUTO=<token> (or "guest", or "profile:0") connects to Lichess at
     // startup (with MYCHESS_LICHESS_URL for a local test server);
     // MYCHESS_ONLINE_VIEW=seeks|create|games|history|chat|console picks the page.
     if let Ok(t) = std::env::var("MYCHESS_LICHESS_AUTO") {
@@ -3457,6 +3457,9 @@ async fn main() {
         )));
         if t == "guest" {
             app.apply(Action::Online(online::OnlineAction::Guest));
+        } else if let Some(i) = t.strip_prefix("profile:").and_then(|i| i.parse().ok()) {
+            // The i-th remembered account.
+            app.apply(Action::Online(online::OnlineAction::Profile(i)));
         } else {
             app.online.token.text = t;
             app.apply(Action::Online(online::OnlineAction::Connect));

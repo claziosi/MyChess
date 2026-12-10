@@ -173,17 +173,90 @@ pub fn forget(user: &str) {
     }
 }
 
-/// The Lichess access token is kept under this name in the secure store.
+/// The single Lichess token of the first version (before profiles): read
+/// once to fill the token field, then moved to its profile.
 const LICHESS_ENTRY: &str = "lichess-token";
 
-pub fn lichess_token() -> Option<String> {
+pub fn legacy_lichess_token() -> Option<String> {
     store::get(LICHESS_ENTRY).filter(|t| !t.is_empty())
 }
 
-pub fn set_lichess_token(token: &str) -> bool {
-    store::set(LICHESS_ENTRY, token)
+pub fn forget_legacy_lichess_token() {
+    store::delete(LICHESS_ENTRY);
 }
 
-pub fn forget_lichess_token() {
-    store::delete(LICHESS_ENTRY);
+// ----- remembered profiles -----------------------------------------------------
+//
+// The accounts remembered for a one-click login: their names in
+// `profiles.txt` ("lichess=Name", "fics=Name"), their secrets (Lichess
+// token, FICS password) in the secure store, never in that file.
+
+/// Store entry of a Lichess profile's token (letters and digits only, so
+/// that every name gets its own entry, whatever the store).
+fn lichess_entry(name: &str) -> String {
+    let hex: String = name
+        .to_lowercase()
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("lichess{hex}")
+}
+
+/// Names remembered for a server ("lichess" or "fics"), in login order.
+pub fn profiles(server: &str) -> Vec<String> {
+    let Some(text) =
+        config_dir().and_then(|d| std::fs::read_to_string(d.join("profiles.txt")).ok())
+    else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| *k == server)
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .collect()
+}
+
+fn write_profiles(all: &[(String, String)]) {
+    let Some(dir) = config_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let text: String = all.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+    let _ = std::fs::write(dir.join("profiles.txt"), text);
+}
+
+fn all_profiles() -> Vec<(String, String)> {
+    ["lichess", "fics"]
+        .iter()
+        .flat_map(|s| profiles(s).into_iter().map(move |n| (s.to_string(), n)))
+        .collect()
+}
+
+/// Remembers a profile (most recent first).
+pub fn add_profile(server: &str, name: &str) {
+    let mut all = all_profiles();
+    all.retain(|(k, v)| !(k == server && v.eq_ignore_ascii_case(name)));
+    all.insert(0, (server.to_string(), name.to_string()));
+    write_profiles(&all);
+}
+
+/// Forgets a profile and its secret.
+pub fn remove_profile(server: &str, name: &str) {
+    let mut all = all_profiles();
+    all.retain(|(k, v)| !(k == server && v.eq_ignore_ascii_case(name)));
+    write_profiles(&all);
+    if server == "lichess" {
+        store::delete(&lichess_entry(name));
+    } else {
+        forget(name);
+    }
+}
+
+pub fn lichess_token(name: &str) -> Option<String> {
+    store::get(&lichess_entry(name)).filter(|t| !t.is_empty())
+}
+
+pub fn set_lichess_token(name: &str, token: &str) -> bool {
+    !name.is_empty() && store::set(&lichess_entry(name), token)
 }

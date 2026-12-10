@@ -79,6 +79,12 @@ pub enum Speed {
 pub enum OnlineAction {
     /// Chooses the server (while not connected).
     SetServer(Server),
+    /// Logs in with a remembered account (index in the server's list).
+    Profile(usize),
+    /// Forgets a remembered account and its secret.
+    ForgetProfile(usize),
+    /// Shows (or hides) the login form to add an account.
+    AddAccount,
     Connect,
     /// Lichess: login in the browser (OAuth).
     LichessOAuth,
@@ -169,6 +175,11 @@ pub struct Online {
     pub lichess_remember: bool,
     /// Level of the Lichess AI (1 to 8).
     pub ai_level: u32,
+    /// Accounts remembered for a one-click login.
+    pub lichess_profiles: Vec<String>,
+    pub fics_profiles: Vec<String>,
+    /// The login form is shown although accounts are remembered.
+    pub adding_account: bool,
     /// "Compte BOT" was clicked once: when (a second click confirms).
     pub bot_confirm: Option<f64>,
     pub user: TextField,
@@ -224,7 +235,9 @@ impl Online {
         }
         let mut token = TextField::masked(120);
         if saved.lichess_remember {
-            if let Some(t) = credentials::lichess_token() {
+            // A token remembered before profiles existed: it becomes a
+            // profile at the next login.
+            if let Some(t) = credentials::legacy_lichess_token() {
                 token.text = t;
             }
         }
@@ -239,6 +252,9 @@ impl Online {
             token,
             lichess_remember: saved.lichess_remember,
             ai_level: 3,
+            lichess_profiles: credentials::profiles("lichess"),
+            fics_profiles: credentials::profiles("fics"),
+            adding_account: false,
             bot_confirm: None,
             user,
             password,
@@ -366,13 +382,8 @@ impl App {
     pub fn update_online(&mut self) {
         let mut notices = self.online.session.poll();
         notices.extend(self.online.lichess.poll());
-        if let Some(t) = self.online.lichess.new_token.take() {
-            // Logged in through the browser: keep the token if asked.
-            if self.online.lichess_remember && !credentials::set_lichess_token(&t) {
-                self.toast = Some(("Le jeton n'a pas pu être mémorisé".into(), get_time()));
-            }
-            self.online.token.text = t;
-        }
+        // Logged in through the browser: the profile is saved at login.
+        self.online.lichess.new_token = None;
         for n in notices {
             self.online_notice(n);
         }
@@ -383,6 +394,7 @@ impl App {
         let now = get_time();
         match n {
             Notice::LoggedIn(me) => {
+                self.online.adding_account = false;
                 let server = self.online.server.name();
                 let mut msg = format!("Connecté à {server} : {me}");
                 if self.online.is_lichess() {
@@ -393,6 +405,18 @@ impl App {
                     } else {
                         // Never an engine on a human account on Lichess.
                         self.online.engine = false;
+                    }
+                }
+                if self.online.is_lichess() && self.online.lichess_remember {
+                    // Remember this account for a one-click login.
+                    if let Some(t) = self.online.lichess.token() {
+                        if credentials::set_lichess_token(&me, &t) {
+                            credentials::add_profile("lichess", &me);
+                            credentials::forget_legacy_lichess_token();
+                            self.online.lichess_profiles = credentials::profiles("lichess");
+                        } else {
+                            msg.push_str(" · le jeton n'a pas pu être mémorisé");
+                        }
                     }
                 }
                 self.toast = Some((msg, now));
@@ -894,6 +918,41 @@ impl App {
         let now = get_time();
         let o = &mut self.online;
         match a {
+            OnlineAction::Profile(i) => {
+                let Some(name) = o.fics_profiles.get(i).cloned() else {
+                    return;
+                };
+                let Some(password) = credentials::password(&name) else {
+                    self.toast = Some((format!("Mot de passe de {name} introuvable"), now));
+                    return;
+                };
+                o.user.text = name.clone();
+                o.password.text = password.clone();
+                credentials::add_profile("fics", &name);
+                o.fics_profiles = credentials::profiles("fics");
+                credentials::save(&o.saved());
+                let (host, port) = server();
+                o.session.connect(
+                    &host,
+                    port,
+                    o.timeseal,
+                    Login::Account {
+                        user: name,
+                        password,
+                    },
+                );
+            }
+            OnlineAction::ForgetProfile(i) => {
+                if let Some(name) = o.fics_profiles.get(i).cloned() {
+                    credentials::remove_profile("fics", &name);
+                    o.fics_profiles = credentials::profiles("fics");
+                    if o.user.text.eq_ignore_ascii_case(&name) {
+                        o.password.text.clear();
+                    }
+                    self.toast = Some((format!("{name} oublié"), now));
+                }
+            }
+            OnlineAction::AddAccount => o.adding_account = !o.adding_account,
             OnlineAction::SetServer(sv) => {
                 if o.server != sv {
                     o.session.disconnect();
@@ -920,11 +979,15 @@ impl App {
                 }
                 credentials::save(&o.saved());
                 if o.remember && !password.is_empty() {
-                    if !credentials::set_password(&user, &password) {
+                    if credentials::set_password(&user, &password) {
+                        credentials::add_profile("fics", &user);
+                        o.fics_profiles = credentials::profiles("fics");
+                    } else {
                         self.toast = Some(("Le mot de passe n'a pas pu être mémorisé".into(), now));
                     }
                 } else if !o.remember {
-                    credentials::forget(&user);
+                    credentials::remove_profile("fics", &user);
+                    o.fics_profiles = credentials::profiles("fics");
                 }
                 let login = if password.is_empty() || user.eq_ignore_ascii_case("guest") {
                     Login::Guest
@@ -1124,7 +1187,9 @@ impl App {
         let o = &mut self.online;
         let color = |c: Option<Side>| c.map(|c| c == Side::White);
         match a {
-            OnlineAction::SetServer(_) | OnlineAction::ShowGame => return false,
+            OnlineAction::SetServer(_) | OnlineAction::ShowGame | OnlineAction::AddAccount => {
+                return false
+            }
             OnlineAction::Connect => {
                 let token = o.token.text.trim().to_string();
                 if token.is_empty() {
@@ -1134,20 +1199,39 @@ impl App {
                     ));
                     return true;
                 }
-                if o.lichess_remember {
-                    if !credentials::set_lichess_token(&token) {
-                        self.toast = Some(("Le jeton n'a pas pu être mémorisé".into(), now));
-                    }
-                } else {
-                    credentials::forget_lichess_token();
-                }
+                // Remembered at login, under the account's name.
                 credentials::save(&o.saved());
                 o.token.focus(false);
+                if o.lichess_remember {
+                    // Kept in the secure store: no need to show it again.
+                    o.token.text.clear();
+                }
                 o.lichess.connect(Some(token));
             }
             OnlineAction::Guest => {
                 credentials::save(&o.saved());
                 o.lichess.connect(None);
+            }
+            OnlineAction::Profile(i) => {
+                let Some(name) = o.lichess_profiles.get(i).cloned() else {
+                    return true;
+                };
+                let Some(token) = credentials::lichess_token(&name) else {
+                    self.toast = Some((format!("Jeton de {name} introuvable"), now));
+                    return true;
+                };
+                o.lichess_remember = true;
+                o.token.text.clear();
+                credentials::save(&o.saved());
+                o.lichess.connect(Some(token));
+            }
+            OnlineAction::ForgetProfile(i) => {
+                if let Some(name) = o.lichess_profiles.get(i).cloned() {
+                    credentials::remove_profile("lichess", &name);
+                    o.lichess_profiles = credentials::profiles("lichess");
+                    o.token.text.clear();
+                    self.toast = Some((format!("{name} oublié (jeton effacé)"), now));
+                }
             }
             OnlineAction::LichessOAuth => {
                 credentials::save(&o.saved());
