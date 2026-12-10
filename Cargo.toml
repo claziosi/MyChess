@@ -19,6 +19,14 @@ resvg = { version = "0.45", default-features = false }
 # App Store: cargo build --no-default-features
 stockfish-embedded = { path = "stockfish", optional = true }
 
+# FICS password: kept in the system's keychain (macOS/iOS Keychain, Windows
+# Credential Manager). Other systems use a private file (see src/credentials.rs).
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+
 [features]
 default = ["stockfish"]
 stockfish = ["dep:stockfish-embedded"]

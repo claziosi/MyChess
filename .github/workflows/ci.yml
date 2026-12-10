@@ -4,14 +4,11 @@ name: CI
 #  - VPS agent (self-hosted, Linux): tests, Linux, Windows (cross-compiled with
 #    MinGW) and Android builds.
 #  - MacBook agent (self-hosted, macOS): macOS app and iOS app.
-# Run it by hand (Actions > CI > Run workflow) or push a tag v*: both also
-# publish a GitHub release with every platform's download.
+# Builds start only by hand (Actions > CI > Run workflow, or the API), never
+# on a push, a tag or a pull request: Charles decides when to build. A run
+# publishes a GitHub release with the chosen platforms' downloads.
 
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
   workflow_dispatch:
     inputs:
       platforms:

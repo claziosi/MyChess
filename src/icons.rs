@@ -29,6 +29,12 @@ pub enum Icon {
     TwoPlayers,
     Restart,
     Training,
+    /// Online play (a globe).
+    Online,
+    /// Draw offer (an equal sign in a ring).
+    Draw,
+    /// Abort / stop (a cross in a ring).
+    Abort,
 }
 
 /// Maps a point given in a [-1, 1] box to the screen.
@@ -232,6 +238,38 @@ pub fn draw_icon(icon: Icon, c: Vec2, size: f32, color: Color, bg: Color) {
         Icon::Restart => {
             pen.arc(0.0, 0.0, 0.62, -PI * 0.35, PI * 1.45);
             pen.tri((0.25, -0.95), (0.75, -0.62), (0.2, -0.3));
+        }
+        Icon::Online => {
+            pen.ring(0.0, 0.0, 0.8);
+            let thin = Pen {
+                t: pen.t * 0.8,
+                ..pen
+            };
+            thin.line((-0.8, 0.0), (0.8, 0.0));
+            thin.line((0.0, -0.8), (0.0, 0.8));
+            // Meridian and parallels.
+            thin.arc(0.95, 0.0, 1.25, PI * 0.79, PI * 1.21);
+            thin.arc(-0.95, 0.0, 1.25, -PI * 0.21, PI * 0.21);
+            thin.line((-0.68, -0.42), (0.68, -0.42));
+            thin.line((-0.68, 0.42), (0.68, 0.42));
+        }
+        Icon::Draw => {
+            pen.ring(0.0, 0.0, 0.8);
+            let t = Pen {
+                t: pen.t * 1.2,
+                ..pen
+            };
+            t.line((-0.38, -0.2), (0.38, -0.2));
+            t.line((-0.38, 0.2), (0.38, 0.2));
+        }
+        Icon::Abort => {
+            pen.ring(0.0, 0.0, 0.8);
+            let t = Pen {
+                t: pen.t * 1.2,
+                ..pen
+            };
+            t.line((-0.33, -0.33), (0.33, 0.33));
+            t.line((-0.33, 0.33), (0.33, -0.33));
         }
         Icon::Training => {
             let nodes = [
