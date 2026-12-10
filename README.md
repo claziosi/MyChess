@@ -143,6 +143,29 @@ jusqu'à la pleine puissance (tous les threads choisis).
 Les parties sont enregistrées en PGN dans `Documents/MyChess` : un fichier par
 partie et un fichier avec toute la série.
 
+## Jouer en ligne (FICS)
+
+L'onglet **En ligne** joue sur [FICS](https://www.freechess.org), le serveur
+d'échecs gratuit (freechess.org, port 5000) :
+
+- connexion avec un compte (le mot de passe n'est mémorisé que si on le demande :
+  trousseau macOS/iOS, Gestionnaire d'identification Windows ; fichier privé
+  ailleurs) ou en invité ; **Timeseal 2** (implémentation originale,
+  `src/fics.rs`) pour que la pendule ne compte pas le temps de transit ;
+- liste des offres en direct, filtrée (cadence, classée/amicale, Elo min/max,
+  échecs classiques seuls, sans ordinateurs) ; un clic accepte l'offre ;
+- création d'offres (cadence, classée, couleur, Elo de l'adversaire) et défis ;
+- partie avec pendules du serveur, coup anticipé (premove), propositions de
+  nulle / reprise / annulation, abandon, revanche, messages de l'adversaire ;
+- parties en cours à observer, historique, journal et fiche d'un joueur ;
+  une partie de l'historique se charge dans l'analyse (note sur 100) ;
+- chat (tell, canaux) et console pour n'importe quelle commande FICS ;
+- option « MyChess joue pour moi » : selon les règles de FICS, un programme ne
+  doit jouer que sur un compte « ordinateur » (titre C) demandé aux administrateurs.
+
+Pour développer sans réseau : `MYCHESS_FICS_HOST=127.0.0.1:5055` vise un serveur
+de test local, `MYCHESS_FICS_AUTO=guest` s'y connecte au démarrage.
+
 ## Analyse de partie
 
 ![Analyse](docs/review.png)
@@ -314,9 +337,10 @@ des agents auto-hébergés :
   universelle pour macOS et app iOS (appareil sans signature + simulateur), via
   `ci/apple-package.sh`.
 
-Elle tourne à chaque push sur `main` et à chaque pull request ; les fichiers sont
-dans les artefacts de l'exécution. Lancée à la main (*Actions > CI > Run workflow*)
-ou par un tag `v*`, elle publie aussi une *release* GitHub avec un fichier par plate-forme.
+Elle ne démarre **qu'à la main** (*Actions > CI > Run workflow*, ou l'API
+`workflow_dispatch`), jamais sur un push, un tag ou une pull request. Le choix
+`platforms` vaut `toutes`, `macos` ou `windows` ; chaque exécution publie une
+*release* GitHub avec un fichier par plate-forme construite.
 
 ## Crédits
 
@@ -327,6 +351,9 @@ ou par un tag `v*`, elle publie aussi une *release* GitHub avec un fichier par p
   [chessnut-pieces](https://github.com/LexLuengas/chessnut-pieces), licence Apache 2.0
   (`assets/pieces/LICENSE-Apache-2.0-Chessnut.txt`). Modification : blancs teintés ivoire.
 - Icônes de la barre d'outils : dessinées par le programme (`src/icons.rs`).
+- Protocole Timeseal de FICS (clé publique d'Henrik Gram) : réimplémenté à partir de
+  sa description ; mot de passe via la bibliothèque [keyring](https://crates.io/crates/keyring)
+  (MIT ou Apache 2.0).
 - Polices [Cinzel](https://fonts.google.com/specimen/Cinzel) (Natanael Gama) et
   [Lato](https://fonts.google.com/specimen/Lato) (Łukasz Dziedzic) : SIL Open Font License
   (`assets/fonts/`).

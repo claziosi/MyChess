@@ -4,8 +4,12 @@
 
 mod assets;
 mod clock;
+mod credentials;
 mod external;
+mod fics;
 mod icons;
+mod online;
+mod online_ui;
 mod opponents;
 mod panel;
 mod review_ui;
@@ -44,6 +48,8 @@ const AUTO_NEXT_SECS: f64 = 4.0;
 enum Mode {
     VsComputer,
     TwoPlayers,
+    /// A game played, observed or loaded from FICS.
+    Online,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,6 +92,8 @@ enum Action {
     SetResolution(u16),
     /// Resigns the game in progress and opens its analysis.
     ResignAndReview,
+    /// Online play (FICS).
+    Online(online::OnlineAction),
 }
 
 /// Who the human plays against.
@@ -259,6 +267,8 @@ struct App {
     /// Render resolution in thousandths of the optimal one (1000 = one
     /// drawing unit per real pixel of the screen).
     resolution: u16,
+    /// Online play on FICS.
+    online: online::Online,
 }
 
 /// Graphics resources that depend on the screen size.
@@ -553,6 +563,7 @@ impl App {
             board_theme: BoardTheme::Walnut,
             move_scroll: None,
             resolution: 1000,
+            online: online::Online::new(),
         }
     }
 
@@ -636,6 +647,9 @@ impl App {
 
     /// Who plays the `human` side.
     fn own_name(&self) -> String {
+        if self.mode == Mode::Online {
+            return self.online_player(self.human).0;
+        }
         if self.autoplay {
             self.engine_label()
         } else {
@@ -644,6 +658,9 @@ impl App {
     }
 
     fn rival_name(&self) -> String {
+        if self.mode == Mode::Online {
+            return self.online_player(self.human.opposite()).0;
+        }
         match self.rival {
             Rival::Bot(i) => OPPONENTS[i].name.to_string(),
             Rival::Stockfish(SfStrength::Elo(e)) => format!("Stockfish {e}"),
@@ -653,6 +670,9 @@ impl App {
 
     /// Winner (`None` for a draw) and how the game ended, once it is over.
     fn result(&self) -> Option<(Option<Side>, String)> {
+        if self.mode == Mode::Online {
+            return self.online.game.as_ref().and_then(|g| g.result.clone());
+        }
         if let Some(s) = self.resigned {
             return Some((
                 Some(s.opposite()),
@@ -685,6 +705,13 @@ impl App {
     fn game_pgn(&self) -> String {
         let (white, black) = match self.mode {
             Mode::TwoPlayers => ("Joueur 1".to_string(), "Joueur 2".to_string()),
+            Mode::Online => {
+                let g = self.online.game.as_ref();
+                (
+                    g.map_or(String::new(), |g| g.white.clone()),
+                    g.map_or(String::new(), |g| g.black.clone()),
+                )
+            }
             Mode::VsComputer if self.human == Side::White => (self.own_name(), self.rival_name()),
             Mode::VsComputer => (self.rival_name(), self.own_name()),
         };
@@ -699,7 +726,14 @@ impl App {
                 "Event",
                 format!("{} contre {}", self.own_name(), self.rival_name()),
             ),
-            ("Site", "MyChess".to_string()),
+            (
+                "Site",
+                if self.mode == Mode::Online {
+                    "freechess.org".to_string()
+                } else {
+                    "MyChess".to_string()
+                },
+            ),
             ("Date", self.series.date.clone()),
             ("Round", self.game_number().to_string()),
             ("White", white),
@@ -717,7 +751,8 @@ impl App {
     /// Per-frame bookkeeping: clocks, flag fall, recording finished games.
     fn tick(&mut self) {
         let now = get_time();
-        if self.result().is_none() {
+        // Online, the server runs the clocks and decides the flag falls.
+        if self.result().is_none() && self.mode != Mode::Online {
             if let Some(c) = self.clock.as_mut() {
                 // As online: the clocks start once White has made a move.
                 if self.game.ply_count() > 0 {
@@ -828,10 +863,16 @@ impl App {
     }
 
     fn is_human_turn(&self) -> bool {
+        if self.mode == Mode::Online {
+            return self.online_my_turn();
+        }
         self.mode == Mode::TwoPlayers || (!self.autoplay && self.game.side_to_move() == self.human)
     }
 
     fn undo(&mut self) {
+        if self.mode == Mode::Online {
+            return; // online: a takeback is offered to the opponent
+        }
         if self.flagged.is_some() {
             return; // time is up: no taking back
         }
@@ -846,7 +887,7 @@ impl App {
         self.result_dismissed = false;
         self.reset_selection();
         match self.mode {
-            Mode::TwoPlayers => {
+            Mode::TwoPlayers | Mode::Online => {
                 self.game.undo();
             }
             Mode::VsComputer => {
@@ -859,12 +900,51 @@ impl App {
     }
 
     fn apply(&mut self, action: Action) {
+        // A live online game keeps the board: no local game meanwhile.
+        let local = matches!(
+            action,
+            Action::OpenSetup
+                | Action::OpenSetupRival
+                | Action::OpenEngineMatch
+                | Action::TwoPlayers
+                | Action::OpenTraining
+        ) || (action == Action::Rematch && self.mode != Mode::Online);
+        if local && self.online_busy() {
+            self.toast = Some((
+                "Partie en ligne en cours : terminez-la ou abandonnez d'abord".into(),
+                get_time(),
+            ));
+            return;
+        }
         match action {
+            Action::Online(a) => self.apply_online(a),
+            Action::Undo if self.mode == Mode::Online => {
+                if self.online_busy() {
+                    self.apply_online(online::OnlineAction::Takeback);
+                }
+            }
+            Action::Resign | Action::ResignAndReview if self.mode == Mode::Online => {
+                if self.online_busy() {
+                    self.apply_online(online::OnlineAction::Resign);
+                }
+            }
+            Action::Rematch if self.mode == Mode::Online => {
+                let played = self
+                    .online
+                    .game
+                    .as_ref()
+                    .is_some_and(|g| (g.relation == 1 || g.relation == -1) && !g.archived);
+                if played && self.online.session.is_online() {
+                    self.apply_online(online::OnlineAction::Rematch);
+                } else {
+                    self.tab = Tab::Online;
+                }
+            }
             Action::Undo => self.undo(),
             Action::Resign => {
                 if !self.is_over() {
                     self.resigned = Some(match self.mode {
-                        Mode::VsComputer => self.human,
+                        Mode::VsComputer | Mode::Online => self.human,
                         Mode::TwoPlayers => self.game.side_to_move(),
                     });
                     self.ai = None;
@@ -972,12 +1052,31 @@ impl App {
 
     /// Plays a legal move, optionally with a sliding animation.
     fn play(&mut self, m: Move, animate: bool) {
+        if self.mode == Mode::Online {
+            // Our move goes to the server; the board shows it right away.
+            if !self.online.game.as_ref().is_some_and(|g| g.live())
+                || !self.game.legal_moves().contains(&m)
+            {
+                return;
+            }
+            self.online_send_move(m);
+            if self.online.game.as_ref().is_some_and(|g| g.examining()) {
+                return; // the server's board will show it
+            }
+        }
+        self.play_local(m, animate);
+    }
+
+    /// Plays a move on the board only (online: a move the server reported).
+    fn play_local(&mut self, m: Move, animate: bool) {
         let pos = *self.game.position();
         if self.is_over() || self.game.play(m).is_err() {
             return;
         }
-        if let Some(c) = self.clock.as_mut() {
-            c.moved(pos.side_to_move(), get_time());
+        if self.mode != Mode::Online {
+            if let Some(c) = self.clock.as_mut() {
+                c.moved(pos.side_to_move(), get_time());
+            }
         }
         self.view = None;
         self.replay = None;
@@ -1245,6 +1344,14 @@ impl App {
     }
 
     fn handle_board_input(&mut self, l: &Layout) {
+        if self.mode == Mode::Online
+            && self.view.is_none()
+            && !self.is_over()
+            && self.online_can_premove()
+        {
+            self.handle_premove_input(l);
+            return;
+        }
         if !self.is_human_turn() || self.is_over() || self.view.is_some() {
             return;
         }
@@ -1282,6 +1389,57 @@ impl App {
                     if !self.try_move_to(sq, false) {
                         self.reset_selection();
                     }
+                }
+            }
+        }
+    }
+
+    /// Online, on the opponent's turn: a move entered now is played as soon
+    /// as our turn comes (premove). A tap elsewhere cancels it.
+    fn handle_premove_input(&mut self, l: &Layout) {
+        let mouse = mouse();
+        if is_mouse_button_pressed(MouseButton::Right) {
+            self.online.premove = None;
+            self.reset_selection();
+            return;
+        }
+        let own = |app: &App, sq: Square| {
+            app.game
+                .position()
+                .piece_at(sq)
+                .is_some_and(|p| p.color == app.human)
+        };
+        if is_mouse_button_pressed(MouseButton::Left) {
+            let Some(sq) = self.square_at(l, mouse) else {
+                if l.board_rect().contains(mouse) {
+                    self.reset_selection();
+                }
+                return;
+            };
+            if let Some(from) = self.selected {
+                if from != sq && !own(self, sq) {
+                    self.online.premove = Some((from, sq));
+                    self.reset_selection();
+                    return;
+                }
+            }
+            if own(self, sq) {
+                self.online.premove = None;
+                self.selected = Some(sq);
+                self.targets.clear();
+                self.dragging = Some(sq);
+            } else {
+                self.online.premove = None;
+                self.reset_selection();
+            }
+        }
+        if is_mouse_button_released(MouseButton::Left) {
+            if let Some(start) = self.dragging.take() {
+                if let Some(sq) = self.square_at(l, mouse).filter(|&sq| sq != start) {
+                    if !own(self, sq) {
+                        self.online.premove = Some((start, sq));
+                    }
+                    self.reset_selection();
                 }
             }
         }
@@ -1334,6 +1492,11 @@ impl App {
         }
         if let Some(sq) = self.selected {
             tint(sq, Color::new(0.45, 0.80, 0.55, 0.42));
+        }
+        if let Some((from, to)) = self.online.premove.filter(|_| self.mode == Mode::Online) {
+            // Premove: a blue tint.
+            tint(from, Color::new(0.35, 0.55, 0.95, 0.40));
+            tint(to, Color::new(0.35, 0.55, 0.95, 0.55));
         }
 
         // King in check: a red glow.
@@ -1479,6 +1642,34 @@ impl App {
             return (s, BRASS);
         }
         let stm = self.game.side_to_move();
+        if self.mode == Mode::Online {
+            let g = self.online.game.as_ref();
+            let dots = ".".repeat(((get_time() * 2.5) as usize % 3) + 1);
+            let mut s = match g {
+                Some(g) if g.playing() && stm == self.human && self.online.engine => {
+                    format!("MyChess réfléchit{dots}")
+                }
+                Some(g) if g.playing() && stm == self.human => "À vous de jouer".to_string(),
+                Some(g) if g.playing() => {
+                    let (who, _) = self.online_player(stm);
+                    if self.online.premove.is_some() {
+                        format!("{who} réfléchit{dots} (coup anticipé prêt)")
+                    } else {
+                        format!("{who} réfléchit{dots}")
+                    }
+                }
+                Some(g) if g.examining() => format!(
+                    "Analyse sur FICS · aux {} de jouer",
+                    side_name(stm).to_lowercase()
+                ),
+                Some(g) if g.observing() => format!("Partie {} observée", g.number),
+                _ => self.online_title(),
+            };
+            if self.game.is_check() {
+                s.push_str(" · Échec !");
+            }
+            return (s, IVORY);
+        }
         let mut s = if self.mode == Mode::VsComputer && (stm != self.human || self.autoplay) {
             let dots = ((get_time() * 2.5) as usize % 3) + 1;
             let who = if stm == self.human {
@@ -1535,6 +1726,7 @@ impl App {
 
     fn player_label(&self, side: Side) -> (String, String) {
         match self.mode {
+            Mode::Online => self.online_player(side),
             Mode::TwoPlayers => (
                 format!("Joueur {}", if side == Side::White { 1 } else { 2 }),
                 side_name(side).to_string(),
@@ -2841,8 +3033,19 @@ impl App {
             Color::new(0.0, 0.0, 0.0, 0.35),
         );
         let vs = self.mode == Mode::VsComputer;
+        let online_played = self.mode == Mode::Online
+            && self
+                .online
+                .game
+                .as_ref()
+                .is_some_and(|g| (g.relation == 1 || g.relation == -1) && !g.archived);
         let title = match winner {
+            None if self.mode == Mode::Online && !why_is_draw(&why) => {
+                "Partie terminée".to_string()
+            }
             None => "Partie nulle".to_string(),
+            Some(w) if online_played && w == self.human => "Victoire !".to_string(),
+            Some(_) if online_played => format!("{} l'emporte", self.rival_name()),
             Some(w) if vs && self.autoplay && w == self.human => "MyChess gagne".to_string(),
             Some(w) if vs && w == self.human => "Victoire !".to_string(),
             Some(_) if vs => format!("{} l'emporte", self.rival_name()),
@@ -2912,7 +3115,13 @@ impl App {
         }
         let mut labels: Vec<(&str, u8)> = Vec::new();
         let countdown;
-        let next = if !vs || self.series.length == 1 {
+        let next = if self.mode == Mode::Online {
+            if online_played {
+                "Revanche"
+            } else {
+                "En ligne"
+            }
+        } else if !vs || self.series.length == 1 {
             "Rejouer"
         } else if self.series.is_finished() {
             "Rejouer la série"
@@ -2943,6 +3152,10 @@ impl App {
             };
             if button(r, label, font, u * 0.95, *id == 0) {
                 match id {
+                    0 if self.mode == Mode::Online => {
+                        self.result_dismissed = true;
+                        self.apply(Action::Rematch);
+                    }
                     0 if vs => self.next_game(),
                     0 => self.new_game(),
                     1 => self.result_dismissed = true,
@@ -3003,6 +3216,14 @@ fn french_san(san: &str) -> String {
             other => other,
         })
         .collect()
+}
+
+/// An online result without winner that is really a draw (not an abort).
+fn why_is_draw(why: &str) -> bool {
+    !matches!(
+        why,
+        "partie annulée" | "partie ajournée" | "partie quittée" | "déconnexion" | "en cours"
+    )
 }
 
 fn draw_reason(r: DrawReason) -> &'static str {
@@ -3083,12 +3304,17 @@ async fn main() {
             "analysis" => Tab::Analysis,
             "games" => Tab::Games,
             "settings" => Tab::Settings,
+            "online" => Tab::Online,
             "infos" => {
                 app.info_tab = true;
                 Tab::Game
             }
             _ => Tab::Game,
         };
+    }
+    // MYCHESS_FICS_AUTO=guest connects to FICS as a guest at startup.
+    if std::env::var("MYCHESS_FICS_AUTO").is_ok_and(|v| v == "guest") {
+        app.apply(Action::Online(online::OnlineAction::Guest));
     }
     // MYCHESS_RES=2000 draws at twice the optimal resolution (to check a
     // Retina-like render scale on a standard screen).
@@ -3129,6 +3355,8 @@ async fn main() {
             },
         );
 
+        ui::begin_text_frame();
+        app.update_online();
         app.tick();
         app.update_review();
         let overlay_open = (app.tab == Tab::Analysis && app.review_open())
@@ -3162,8 +3390,10 @@ async fn main() {
             app.apply(a);
         }
 
-        // Keyboard shortcuts on desktop (only navigation while reviewing).
-        if reviewing {
+        // Keyboard shortcuts on desktop (only navigation while reviewing),
+        // none while typing in a text field.
+        if ui::text_focused() {
+        } else if reviewing {
             for (k, a) in [
                 (KeyCode::Left, Action::ViewPrev),
                 (KeyCode::Right, Action::ViewNext),

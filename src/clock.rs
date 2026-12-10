@@ -108,6 +108,12 @@ impl Clock {
         self.running = Some((side.opposite(), now));
     }
 
+    /// Sets both clocks as the server reports them (online games).
+    pub fn sync(&mut self, white: f64, black: f64, running: Option<Side>, now: f64) {
+        self.remaining = [white.max(0.0), black.max(0.0)];
+        self.running = running.map(|s| (s, now));
+    }
+
     pub fn stop(&mut self, now: f64) {
         if let Some((s, _)) = self.running {
             self.remaining[s.index()] = self.remaining(s, now);

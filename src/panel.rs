@@ -12,15 +12,17 @@ use crate::wood::BoardTheme;
 pub enum Tab {
     Game,
     New,
+    Online,
     Analysis,
     Games,
     Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [
+    const ALL: [Tab; 6] = [
         Tab::Game,
         Tab::New,
+        Tab::Online,
         Tab::Analysis,
         Tab::Games,
         Tab::Settings,
@@ -30,6 +32,7 @@ impl Tab {
         match self {
             Tab::Game => Icon::Game,
             Tab::New => Icon::NewGame,
+            Tab::Online => Icon::Online,
             Tab::Analysis => Icon::Analysis,
             Tab::Games => Icon::Games,
             Tab::Settings => Icon::Settings,
@@ -40,6 +43,7 @@ impl Tab {
         match self {
             Tab::Game => "Partie",
             Tab::New => "Nouvelle partie",
+            Tab::Online => "En ligne",
             Tab::Analysis => "Analyse",
             Tab::Games => "Parties",
             Tab::Settings => "Réglages",
@@ -223,6 +227,7 @@ impl App {
         match self.tab {
             Tab::Game => self.draw_game_tab(area, u, false, gfx),
             Tab::New => self.draw_new_tab(area, u, gfx),
+            Tab::Online => self.draw_online_tab(area, u, gfx),
             Tab::Analysis => self.draw_analysis_tab(l, area, u, gfx),
             Tab::Games => self.draw_games_tab(area, u, gfx),
             Tab::Settings => self.draw_settings_tab(area, u, gfx),
@@ -333,6 +338,21 @@ impl App {
             top += u * 0.3;
         }
 
+        // Online: the opponent's offers (draw, takeback...) above the moves.
+        if self.mode == Mode::Online && !self.online.session.offers.is_empty() {
+            let n = self.online.session.offers.len().min(2) as f32;
+            let h = n * u * 2.5;
+            let (_, a) =
+                self.draw_offer_cards(Rect::new(area.x, nav.y - gap - h, area.w, 0.0), u, gfx, 2);
+            action = a.or(action);
+            let list = Rect::new(area.x, top, area.w, nav.y - gap * 2.0 - h - top);
+            if let Some(ply) = self.draw_move_list(list, u, portrait, gfx) {
+                action = Some(Action::ViewPly(ply));
+            }
+            action = self.draw_nav(nav, u).or(action);
+            action = self.draw_actions(actions, u).or(action);
+            return action;
+        }
         let list = Rect::new(area.x, top, area.w, nav.y - gap - top);
         if self.info_tab && !portrait {
             self.draw_infos(list, u, gfx);
@@ -386,7 +406,76 @@ impl App {
 
     /// Small action icons under the navigation buttons.
     fn draw_actions(&self, r: Rect, u: f32) -> Option<Action> {
+        use crate::online::OnlineAction as OA;
         let mut left: Vec<(Icon, &str, Action, bool)> = Vec::new();
+        let online_game = self
+            .online
+            .game
+            .as_ref()
+            .filter(|_| self.mode == Mode::Online);
+        if let Some(g) = online_game {
+            if g.playing() {
+                left.push((
+                    Icon::Undo,
+                    "Proposer de reprendre le coup",
+                    Action::Online(OA::Takeback),
+                    self.game.ply_count() > 0,
+                ));
+                left.push((
+                    Icon::Draw,
+                    "Proposer la nulle",
+                    Action::Online(OA::Draw),
+                    true,
+                ));
+                left.push((
+                    Icon::Abort,
+                    "Proposer d'annuler la partie",
+                    Action::Online(OA::Abort),
+                    true,
+                ));
+                left.push((Icon::Resign, "Abandonner", Action::Online(OA::Resign), true));
+                left.push((
+                    Icon::Computer,
+                    if self.online.engine {
+                        "Reprendre la main (MyChess joue)"
+                    } else {
+                        "Faire jouer MyChess"
+                    },
+                    Action::Online(OA::ToggleEngine),
+                    true,
+                ));
+            } else if g.live() {
+                left.push((
+                    Icon::Abort,
+                    if g.examining() {
+                        "Arrêter l'analyse"
+                    } else {
+                        "Arrêter d'observer"
+                    },
+                    Action::Online(OA::Unobserve),
+                    true,
+                ));
+            }
+            left.push((Icon::Flip, "Tourner l'échiquier", Action::Flip, true));
+            if series::save_dir().is_some() {
+                left.push((
+                    Icon::Save,
+                    "Sauver en PGN",
+                    Action::SavePgn,
+                    self.game.ply_count() > 0,
+                ));
+            }
+            let right = [
+                (
+                    Icon::Analysis,
+                    "Analyser la partie",
+                    Action::OpenReview,
+                    self.can_review(),
+                ),
+                (Icon::Online, "En ligne", Action::Tab(Tab::Online), true),
+            ];
+            return Self::action_row(r, u, left, right);
+        }
         if self.autoplay {
             left.push((
                 Icon::TakeOver,
@@ -426,8 +515,18 @@ impl App {
                 true,
             ),
         ];
-        let s = r.h;
+        Self::action_row(r, u, left, right)
+    }
+
+    fn action_row(
+        r: Rect,
+        u: f32,
+        left: Vec<(Icon, &str, Action, bool)>,
+        right: [(Icon, &str, Action, bool); 2],
+    ) -> Option<Action> {
         let gap = u * 0.2;
+        let n = (left.len() + right.len()) as f32;
+        let s = r.h.min((r.w - gap * (n - 1.0)) / n);
         let mut out = None;
         for (k, (icon, label, action, enabled)) in left.into_iter().enumerate() {
             let b = Rect::new(r.x + k as f32 * (s + gap), r.y, s, s);
@@ -606,6 +705,11 @@ impl App {
                 ));
             }
             Mode::TwoPlayers => lines.push(("Mode", "deux joueurs".to_string())),
+            Mode::Online => {
+                lines.push(("Partie", self.online_title()));
+                lines.push(("Blancs", self.online_player(Side::White).0));
+                lines.push(("Noirs", self.online_player(Side::Black).0));
+            }
         }
         lines.push((
             "Cadence",
@@ -655,7 +759,7 @@ impl App {
 
     // ----- other tabs ----------------------------------------------------------
 
-    fn tab_title(&self, title: &str, area: Rect, u: f32, gfx: &Gfx) -> f32 {
+    pub fn tab_title(&self, title: &str, area: Rect, u: f32, gfx: &Gfx) -> f32 {
         let ts = fit_size(title, &gfx.fonts.title, (u * 1.4).round(), area.w);
         text_in(
             title,
@@ -722,11 +826,18 @@ impl App {
                 Action::OpenSetupRival,
             ),
             (
+                Icon::Online,
+                "Jouer en ligne",
+                "Sur FICS (freechess.org) : offres, défis, parties observées".to_string(),
+                Action::Tab(Tab::Online),
+            ),
+            (
                 Icon::Restart,
                 "Rejouer",
                 match self.mode {
                     Mode::VsComputer => format!("Contre {}, mêmes réglages", self.rival_name()),
                     Mode::TwoPlayers => "Une nouvelle partie à deux".to_string(),
+                    Mode::Online => "Revanche en ligne contre le même adversaire".to_string(),
                 },
                 Action::Rematch,
             ),

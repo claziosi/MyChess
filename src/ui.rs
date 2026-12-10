@@ -350,3 +350,139 @@ pub fn ellipsize(s: &str, font: &Font, size: f32, max_w: f32) -> String {
     }
     String::new()
 }
+
+// ----- text fields ---------------------------------------------------------------
+
+use std::sync::atomic::AtomicBool;
+
+/// A text field had the keyboard focus this frame (keyboard shortcuts are
+/// then off).
+static TEXT_FOCUS: AtomicBool = AtomicBool::new(false);
+
+/// Call at the start of each frame.
+pub fn begin_text_frame() {
+    TEXT_FOCUS.store(false, Ordering::Relaxed);
+}
+
+pub fn text_focused() -> bool {
+    TEXT_FOCUS.load(Ordering::Relaxed)
+}
+
+/// A one-line text input (login, chat, commands).
+#[derive(Clone, Debug, Default)]
+pub struct TextField {
+    pub text: String,
+    pub focused: bool,
+    /// Shows dots instead of the characters (passwords).
+    pub masked: bool,
+    pub max_len: usize,
+    /// Backspace held: when it started repeating.
+    repeat_at: f64,
+}
+
+impl TextField {
+    pub fn new(max_len: usize) -> TextField {
+        TextField {
+            max_len,
+            ..TextField::default()
+        }
+    }
+
+    pub fn masked(max_len: usize) -> TextField {
+        TextField {
+            masked: true,
+            max_len,
+            ..TextField::default()
+        }
+    }
+
+    pub fn focus(&mut self, on: bool) {
+        if on != self.focused {
+            self.focused = on;
+            miniquad::window::show_keyboard(on);
+        }
+    }
+
+    /// Draws the field and handles typing. Returns true when Enter is pressed.
+    pub fn draw(&mut self, r: Rect, placeholder: &str, font: &Font, size: f32) -> bool {
+        let m = mouse();
+        if is_mouse_button_pressed(MouseButton::Left) {
+            self.focus(r.contains(m));
+        }
+        let mut submit = false;
+        if self.focused {
+            TEXT_FOCUS.store(true, Ordering::Relaxed);
+            while let Some(c) = get_char_pressed() {
+                if !c.is_control() && self.text.chars().count() < self.max_len.max(1) {
+                    self.text.push(c);
+                }
+            }
+            let now = get_time();
+            if is_key_pressed(KeyCode::Backspace) {
+                self.text.pop();
+                self.repeat_at = now + 0.45;
+            } else if is_key_down(KeyCode::Backspace) && now > self.repeat_at {
+                self.text.pop();
+                self.repeat_at = now + 0.04;
+            }
+            let cmd = is_key_down(KeyCode::LeftControl)
+                || is_key_down(KeyCode::RightControl)
+                || is_key_down(KeyCode::LeftSuper)
+                || is_key_down(KeyCode::RightSuper);
+            if cmd && is_key_pressed(KeyCode::V) {
+                // The V itself may have been queued as a character: remove it.
+                if self.text.ends_with(['v', 'V']) {
+                    self.text.pop();
+                }
+                if let Some(clip) = miniquad::window::clipboard_get() {
+                    for c in clip.chars().filter(|c| !c.is_control()) {
+                        if self.text.chars().count() < self.max_len.max(1) {
+                            self.text.push(c);
+                        }
+                    }
+                }
+            }
+            if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+                submit = true;
+            }
+            if is_key_pressed(KeyCode::Escape) {
+                self.focus(false);
+            }
+        }
+        let radius = r.h * 0.22;
+        rounded_rect(r, radius, Color::new(0.0, 0.0, 0.0, 0.32));
+        rounded_outline(
+            r,
+            radius,
+            if self.focused { 1.5 } else { 1.0 },
+            if self.focused { BRASS } else { BRASS_SOFT },
+        );
+        let pad = r.h * 0.32;
+        let inner = r.w - 2.0 * pad;
+        let shown: String = if self.masked {
+            "•".repeat(self.text.chars().count())
+        } else {
+            self.text.clone()
+        };
+        let baseline = r.y + r.h * 0.5 + size * 0.36;
+        if shown.is_empty() && !self.focused {
+            let p = ellipsize(placeholder, font, size, inner);
+            text(&p, r.x + pad, baseline, font, size, MUTED);
+        } else {
+            // Show the end of a long text.
+            let mut chars: Vec<char> = shown.chars().collect();
+            while !chars.is_empty()
+                && text_width(&chars.iter().collect::<String>(), font, size) > inner - size * 0.5
+            {
+                chars.remove(0);
+            }
+            let s: String = chars.iter().collect();
+            text(&s, r.x + pad, baseline, font, size, IVORY);
+            if self.focused && (get_time() * 2.0) as i64 % 2 == 0 {
+                let x = r.x + pad + text_width(&s, font, size) + 1.0;
+                draw_line(x, r.y + r.h * 0.22, x, r.y + r.h * 0.78, 1.5, BRASS);
+            }
+        }
+        submit
+    }
+}
