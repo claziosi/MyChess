@@ -565,9 +565,8 @@ impl App {
         }) || self.mode != Mode::Online;
         if new {
             if self.mode == Mode::VsComputer || self.mode == Mode::TwoPlayers {
-                // Leaving a local game: its search stops.
-                self.ai = None;
-                self.autoplay = false;
+                // The local game goes on in the background.
+                self.park_live_game();
             }
             self.mode = Mode::Online;
             self.review = None;
@@ -762,6 +761,10 @@ impl App {
             _ => None,
         };
         let why = fics::french_reason(&ml.reason, &ml.white, &ml.black);
+        if self.mode == Mode::VsComputer || self.mode == Mode::TwoPlayers {
+            // The local game goes on in the background.
+            self.park_live_game();
+        }
         self.mode = Mode::Online;
         self.ai = None;
         self.autoplay = false;

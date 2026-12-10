@@ -284,7 +284,14 @@ enum Link {
 pub struct UciEngine {
     link: Link,
     pub name: String,
+    /// The options last set (strength, threads, hash): the embedded engine
+    /// is shared by a game and analyses, each sets its own before use.
+    config: Option<(SfStrength, usize, usize)>,
 }
+
+/// Hash table of Stockfish, the same for games and analyses (changing it
+/// clears the table).
+pub const SF_HASH_MB: usize = 128;
 
 impl UciEngine {
     pub fn start(source: &Source) -> std::io::Result<UciEngine> {
@@ -318,6 +325,7 @@ impl UciEngine {
         let mut e = UciEngine {
             link,
             name: "Stockfish".into(),
+            config: None,
         };
         if matches!(source, Source::Embedded) {
             // The embedded engine already answered "uci" when it started.
@@ -383,6 +391,10 @@ impl UciEngine {
             // Limited strength plays the same on one thread.
             SfStrength::Elo(_) => 1,
         };
+        if self.config == Some((strength, threads, hash_mb)) {
+            return;
+        }
+        self.config = Some((strength, threads, hash_mb));
         self.send(&format!("setoption name Threads value {threads}"));
         self.send(&format!("setoption name Hash value {hash_mb}"));
         match strength {

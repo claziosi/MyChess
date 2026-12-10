@@ -109,9 +109,57 @@ impl App {
             p.w - 2.0 * u,
             p.h - bar.h - u * 1.6,
         );
+        let (content, b) = self.draw_parked_banner(content, u, gfx);
         let a = self.draw_tab(l, content, u, gfx);
-        action = action.or(a);
+        action = action.or(b).or(a);
         action
+    }
+
+    /// A game going on in the background: a strip at the top of `area`
+    /// brings it back. Returns the room left and the click.
+    fn draw_parked_banner(&self, area: Rect, u: f32, gfx: &Gfx) -> (Rect, Option<Action>) {
+        let Some(summary) = self.parked_summary() else {
+            return (area, None);
+        };
+        let h = u * 2.2;
+        let r = Rect::new(area.x, area.y, area.w, h);
+        let hover = r.contains(mouse());
+        rounded_rect(
+            r,
+            u * 0.5,
+            if hover {
+                Color::new(0.85, 0.70, 0.42, 0.24)
+            } else {
+                Color::new(0.85, 0.70, 0.42, 0.13)
+            },
+        );
+        rounded_outline(r, u * 0.5, 1.0, BRASS);
+        let fs = (u * 0.85).round();
+        let go = "Revenir ›";
+        let gw = text_width(go, &gfx.fonts.bold, fs);
+        text(
+            go,
+            r.x + r.w - gw - u * 0.6,
+            r.y + h * 0.64,
+            &gfx.fonts.bold,
+            fs,
+            BRASS,
+        );
+        let room = r.w - gw - u * 1.8;
+        let size = fit_size(&summary, &gfx.fonts.regular, fs, room).max(u * 0.7);
+        let line = ellipsize(&summary, &gfx.fonts.regular, size, room);
+        text(
+            &line,
+            r.x + u * 0.6,
+            r.y + h * 0.64,
+            &gfx.fonts.regular,
+            size,
+            IVORY,
+        );
+        let click =
+            (hover && is_mouse_button_released(MouseButton::Left)).then_some(Action::ResumeParked);
+        let rest = Rect::new(area.x, area.y + h + u * 0.4, area.w, area.h - h - u * 0.4);
+        (rest, click)
     }
 
     fn draw_portrait_panel(&mut self, l: &Layout, gfx: &mut Gfx) -> Option<Action> {
@@ -123,7 +171,10 @@ impl App {
         let above = Rect::new(p.x, p.y, p.w, p.h - bar_h - u * 0.5);
         let review_done = self.tab == Tab::Analysis && self.review_ready();
         let a = match self.tab {
-            Tab::Game => self.draw_game_tab(above, u, true, gfx),
+            Tab::Game => {
+                let (above, b) = self.draw_parked_banner(above, u, gfx);
+                b.or(self.draw_game_tab(above, u, true, gfx))
+            }
             _ if review_done => self.draw_tab(l, above, u, gfx),
             _ => {
                 // Other tabs open as a sheet over the board.
@@ -137,7 +188,8 @@ impl App {
                     sheet.w - 2.0 * u,
                     sheet.h - 2.0 * u,
                 );
-                self.draw_tab(l, inner, u, gfx)
+                let (inner, b) = self.draw_parked_banner(inner, u, gfx);
+                b.or(self.draw_tab(l, inner, u, gfx))
             }
         };
         action = action.or(a);
@@ -1012,11 +1064,21 @@ impl App {
             text(hint, area.x, y + u * 2.2, &gfx.fonts.regular, hs, MUTED);
         }
         let opened = self.opened.as_ref().map(|o| o.info.path.clone());
+        // The games still being played: the one on the board and the one
+        // going on in the background. Any other unfinished game was left.
+        let live_here = if self.local_or_online_live() {
+            self.game_file()
+        } else {
+            None
+        };
+        let live_parked = self.parked_file();
         for (i, g) in games.iter().enumerate().skip(first).take(rows) {
+            let here = live_here.as_ref() == Some(&g.path);
+            let parked = live_parked.as_ref() == Some(&g.path);
             let r = Rect::new(area.x, y, area.w, lh - u * 0.35);
             let hover = r.contains(mouse);
             rounded_rect(r, u * 0.4, if hover { BUTTON_HOVER } else { CARD_BG });
-            if opened.as_ref() == Some(&g.path) {
+            if opened.as_ref() == Some(&g.path) || here || parked {
                 rounded_outline(r, u * 0.4, 1.5, BRASS);
             }
             // Result: won / lost when one of the players is us.
@@ -1034,7 +1096,8 @@ impl App {
                 _ => None,
             };
             let (res, color) = match (winner, mine) {
-                (None, _) => ("En cours".to_string(), BRASS),
+                (None, _) if here || parked => ("En cours".to_string(), BRASS),
+                (None, _) => ("Interrompue".to_string(), MUTED),
                 (Some(None), _) => ("Nulle".to_string(), MUTED),
                 (Some(Some(w)), Some(m)) if w == m => {
                     ("Gain".to_string(), Color::new(0.47, 0.71, 0.24, 1.0))
@@ -1142,7 +1205,14 @@ impl App {
                 MUTED,
             );
             if hover && released && !analyse_hit {
-                out = Some(Action::OpenSaved(i));
+                // A game still being played is shown live, not as a copy.
+                out = Some(if here {
+                    Action::Tab(Tab::Game)
+                } else if parked {
+                    Action::ResumeParked
+                } else {
+                    Action::OpenSaved(i)
+                });
             }
             y += lh;
         }

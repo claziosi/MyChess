@@ -237,6 +237,10 @@ impl App {
         } else {
             Side::White
         };
+        if self.mode != Mode::Saved {
+            // The game being played goes on in the background.
+            self.park_live_game();
+        }
         self.new_game();
         self.mode = Mode::Saved;
         self.autoplay = false;
