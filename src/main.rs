@@ -107,6 +107,8 @@ enum Action {
     Online(online::OnlineAction),
     /// "Parties" tab: opens a saved game (index in the list shown).
     OpenSaved(usize),
+    /// "Parties" tab: opens a saved game and starts its analysis.
+    AnalyseSaved(usize),
     /// "Parties" tab: shows one kind of games (`None`: all of them).
     GamesFilter(Option<storage::GameKind>),
     /// "Parties" tab: scrolls the list by this many rows.
@@ -302,6 +304,12 @@ struct App {
     review_choice: Option<(review_ui::Analyser, review_ui::Depth)>,
     /// The preferences as last written (written again when they change).
     prefs_written: String,
+    /// Analyses of saved games running in the background.
+    bg_analyses: Vec<review_ui::BgAnalysis>,
+    /// A game asked from an online history is analysed once it arrives.
+    analyse_when_loaded: bool,
+    /// Date of the history game asked for (as the server gives it).
+    loaded_history_date: Option<String>,
 }
 
 /// The file the game being played is saved to.
@@ -626,6 +634,9 @@ impl App {
             games_scroll: 0,
             review_choice: None,
             prefs_written: String::new(),
+            bg_analyses: Vec::new(),
+            analyse_when_loaded: false,
+            loaded_history_date: None,
         }
     }
 
@@ -906,6 +917,19 @@ impl App {
         }
         self.autosave_tick();
         self.prefs_tick();
+        self.update_bg_analyses();
+        if self.analyse_when_loaded && !self.online.awaiting_moves {
+            self.analyse_when_loaded = false;
+            let archived = self.online.game.as_ref().is_some_and(|g| g.archived);
+            if self.mode == Mode::Online && archived && self.keep_online_game() {
+                // Its saved analysis, or a new one with the last choice.
+                self.open_review();
+                self.tab = Tab::Analysis;
+                if self.review_open() && !self.review_ready() {
+                    self.start_review();
+                }
+            }
+        }
     }
 
     /// Saves the game and the whole series as PGN files (desktop).
@@ -1072,6 +1096,11 @@ impl App {
                 self.tab = t;
             }
             Action::OpenSaved(i) => self.open_saved(i),
+            Action::AnalyseSaved(i) => {
+                if let Some(info) = self.shown_saved_games().get(i).cloned() {
+                    self.analyse_saved_in_background(&info);
+                }
+            }
             Action::GamesFilter(k) => {
                 self.games_filter = k;
                 self.games_scroll = 0;
