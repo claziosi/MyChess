@@ -237,7 +237,16 @@ impl App {
     }
 
     pub fn open_review(&mut self) {
+        self.open_review_with(true);
+    }
+
+    /// Opens the review: the saved analysis of this game when there is one
+    /// (and `saved`), else the engine choice.
+    fn open_review_with(&mut self, saved: bool) {
         if !self.can_review() {
+            return;
+        }
+        if saved && self.load_saved_review() {
             return;
         }
         let (analyser, depth) = match self.review_choice {
@@ -399,11 +408,104 @@ impl App {
                             .any(|(m, _)| *m == moves[i])
                 };
                 let r = review::review(&start, &moves, &evals, book);
+                let (analyser, depth, label) = (st.analyser, st.depth, st.engine_label.clone());
                 st.phase = Phase::Done(Box::new(r));
+                self.save_review(&evals, analyser, depth, label);
                 self.set_view(1);
             }
             Err(e) => st.phase = Phase::Failed(e),
         }
+    }
+
+    /// Keeps a finished analysis next to the game's file.
+    fn save_review(&mut self, evals: &[PosEval], analyser: Analyser, depth: Depth, label: String) {
+        let Some(path) = self.game_file() else {
+            return; // a game that isn't saved (observed online...)
+        };
+        let Some(Phase::Done(r)) = self.review.as_ref().map(|s| &s.phase) else {
+            return;
+        };
+        let eval_text = |e: Eval| match e {
+            Eval::Cp(c) => format!("cp:{c}"),
+            Eval::Mate(m) => format!("mat:{m}"),
+        };
+        let a = storage::SavedAnalysis {
+            label,
+            analyser: prefs::name_of(analyser, &prefs::ANALYSERS).to_string(),
+            depth: prefs::name_of(depth, &prefs::DEPTHS).to_string(),
+            moves: self.game.moves().iter().map(|m| m.to_uci()).collect(),
+            scores: (r.white.score, r.black.score),
+            evals: evals
+                .iter()
+                .map(|e| {
+                    (
+                        eval_text(e.eval),
+                        e.best.map_or(String::new(), |m| m.to_uci()),
+                        e.pv.iter().map(|m| m.to_uci()).collect(),
+                    )
+                })
+                .collect(),
+        };
+        if storage::write_analysis(&path, &a).is_err() {
+            self.toast = Some(("Impossible d'enregistrer l'analyse".into(), get_time()));
+        }
+        self.saved_games = None;
+    }
+
+    /// Shows the saved analysis of the game on the board, if it has one for
+    /// exactly these moves. Returns true when it did.
+    fn load_saved_review(&mut self) -> bool {
+        let Some(a) = self.game_file().and_then(|p| storage::read_analysis(&p)) else {
+            return false;
+        };
+        let moves = self.game.moves().to_vec();
+        if a.moves.len() != moves.len() || a.moves.iter().zip(&moves).any(|(u, m)| *u != m.to_uci())
+        {
+            return false; // the game went on since
+        }
+        let mut evals = Vec::new();
+        for (i, (e, best, pv)) in a.evals.iter().enumerate() {
+            let eval = match e.split_once(':') {
+                Some(("cp", v)) => v.parse().ok().map(Eval::Cp),
+                Some(("mat", v)) => v.parse().ok().map(Eval::Mate),
+                _ => None,
+            };
+            let Some(eval) = eval else {
+                return false;
+            };
+            let pos = self.game.position_at(i);
+            let mut line = Vec::new();
+            let mut p = *pos;
+            for u in pv {
+                let Some(m) = p.parse_uci(u) else { break };
+                line.push(m);
+                p = p.make_move(m);
+            }
+            evals.push(PosEval {
+                eval,
+                best: pos.parse_uci(best),
+                pv: line,
+            });
+        }
+        let start = *self.game.position_at(0);
+        let book = |i: usize| {
+            i < 30
+                && chess_engine::book::book_moves(self.game.position_at(i))
+                    .iter()
+                    .any(|(m, _)| *m == moves[i])
+        };
+        let r = review::review(&start, &moves, &evals, book);
+        self.review = Some(ReviewState {
+            analyser: prefs::pick(&a.analyser, &prefs::ANALYSERS).unwrap_or(Analyser::MyChess),
+            depth: prefs::pick(&a.depth, &prefs::DEPTHS).unwrap_or(Depth::Normal),
+            phase: Phase::Done(Box::new(r)),
+            engine_label: a.label,
+            names: self.review_names(),
+        });
+        self.result_dismissed = true;
+        self.reset_selection();
+        self.set_view(1);
+        true
     }
 
     /// The move shown (index in the game), when the review is ready.
@@ -778,7 +880,7 @@ impl App {
         if close {
             // Back to the engine choice.
             self.close_review();
-            self.open_review();
+            self.open_review_with(false);
             return None;
         }
         if let Some(f) = jump {

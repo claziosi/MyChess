@@ -30,6 +30,21 @@ impl App {
         }
     }
 
+    /// The file of the game on the board, once it has one (the opened game,
+    /// or the one being played and saved as it goes).
+    pub fn game_file(&self) -> Option<std::path::PathBuf> {
+        if self.mode == Mode::Saved {
+            return self.opened.as_ref().map(|o| o.info.path.clone());
+        }
+        let (kind, number) = self.autosave_kind()?;
+        let a = self.autosave.as_ref()?;
+        (a.serial == self.game_serial
+            && a.online_game == number
+            && a.kind == kind
+            && a.path.exists())
+        .then(|| a.path.clone())
+    }
+
     /// Writes the game on the board to its file when it changed (a move,
     /// the end of the game). Called every frame.
     pub fn autosave_tick(&mut self) {

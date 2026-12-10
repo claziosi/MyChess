@@ -1095,7 +1095,25 @@ impl App {
             if !g.termination.is_empty() {
                 info.push(g.termination.clone());
             }
-            let line = ellipsize(&info.join(" · "), &gfx.fonts.regular, small, r.w - u * 1.2);
+            // Analysed game: each player's score out of 100, White's first
+            // (as the names).
+            let mut sw = 0.0;
+            if let Some((w, b)) = g.analysis {
+                let sc = format!("{w} – {b}");
+                let lab = "Précision ";
+                let scw = text_width(&sc, &gfx.fonts.bold, small);
+                let lw = text_width(lab, &gfx.fonts.regular, small);
+                let x = r.x + r.w - scw - u * 0.6;
+                text(lab, x - lw, r.y + u * 2.4, &gfx.fonts.regular, small, MUTED);
+                text(&sc, x, r.y + u * 2.4, &gfx.fonts.bold, small, BRASS);
+                sw = scw + lw + u * 0.6;
+            }
+            let line = ellipsize(
+                &info.join(" · "),
+                &gfx.fonts.regular,
+                small,
+                r.w - u * 1.2 - sw,
+            );
             text(
                 &line,
                 r.x + u * 0.6,
