@@ -176,6 +176,37 @@ d'échecs gratuit (freechess.org, port 5000) :
 Pour développer sans réseau : `MYCHESS_FICS_HOST=127.0.0.1:5055` vise un serveur
 de test local, `MYCHESS_FICS_AUTO=guest` s'y connecte au démarrage.
 
+## Jouer en ligne (Lichess)
+
+Le même onglet **En ligne** propose aussi [Lichess](https://lichess.org) (choix
+« Lichess » / « FICS » en haut de l'écran de connexion), avec les mêmes pages :
+
+- connexion **par le navigateur** (OAuth PKCE, sur ordinateur : MyChess ne voit
+  jamais le mot de passe) ou avec un **jeton personnel** (bouton « Créer un
+  jeton », droits `board:play bot:play challenge:read challenge:write msg:write`),
+  mémorisé comme le mot de passe FICS si on le demande ; ou sans compte pour
+  observer et consulter ;
+- **Défis** reçus, filtrés comme les offres FICS (cadence, classée/amicale, Elo,
+  échecs classiques seuls, sans BOT) ; un clic accepte. Lichess ne publie pas
+  la liste de ses offres : on cherche un adversaire depuis « Créer » ;
+- **Créer** : recherche d'un adversaire (cadence, classée, couleur, Elo), défi à
+  un joueur, partie contre l'IA de Lichess (niveaux 1 à 8) ;
+- partie avec la Board API : pendules, premove, nulle, reprise, annulation,
+  abandon, revanche, réclamer la victoire si l'adversaire part, chat de partie ;
+- **En cours** : vos parties en cours (à reprendre) et Lichess TV à observer,
+  ou la partie d'un joueur ; **Historique** (50 dernières parties, chargées dans
+  l'analyse) et **Fiche** d'un joueur ; messages privés ; **Console** pour
+  appeler l'API (`GET /api/user/pseudo`, `POST /api/… a=1&b=2`) ;
+- « MyChess joue pour moi » : interdit sur un compte normal par Lichess, il
+  faut un **compte BOT** (Bot API). « Passer en BOT… » convertit un compte qui
+  n'a jamais joué (irréversible, deux clics) ; sur un compte BOT, MyChess joue.
+
+Pour développer sans réseau : `python3 tools/fake_lichess.py 8088` lance un faux
+Lichess ; `MYCHESS_LICHESS_URL=http://127.0.0.1:8088 MYCHESS_LICHESS_AUTO=lip_test`
+s'y connecte au démarrage (`MYCHESS_ONLINE_VIEW=create|games|history…` choisit la
+page). Le test `cargo test --bin mychess fake_server -- --ignored` joue une partie
+complète contre ce serveur (défi, coups, nulle, historique, TV, OAuth).
+
 ## Analyse de partie
 
 ![Analyse](docs/review.png)

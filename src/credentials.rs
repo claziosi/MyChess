@@ -1,4 +1,4 @@
-//! The FICS account remembered between sessions.
+//! The FICS account and the Lichess token remembered between sessions.
 //!
 //! - The handle and the options are in a small settings file.
 //! - The password is in the system's keychain on macOS, iOS (Keychain) and
@@ -36,6 +36,10 @@ pub struct Saved {
     pub user: String,
     pub remember: bool,
     pub timeseal: bool,
+    /// The server chosen in the "En ligne" tab: "fics" or "lichess".
+    pub server: String,
+    /// Keep the Lichess token (in the same secure store as the password).
+    pub lichess_remember: bool,
 }
 
 pub fn load() -> Saved {
@@ -52,6 +56,8 @@ pub fn load() -> Saved {
             Some(("user", v)) => s.user = v.trim().to_string(),
             Some(("remember", v)) => s.remember = v.trim() == "1",
             Some(("timeseal", v)) => s.timeseal = v.trim() != "0",
+            Some(("server", v)) => s.server = v.trim().to_string(),
+            Some(("lichess_remember", v)) => s.lichess_remember = v.trim() == "1",
             _ => {}
         }
     }
@@ -64,10 +70,12 @@ pub fn save(s: &Saved) {
     };
     let _ = std::fs::create_dir_all(&dir);
     let text = format!(
-        "user={}\nremember={}\ntimeseal={}\n",
+        "user={}\nremember={}\ntimeseal={}\nserver={}\nlichess_remember={}\n",
         if s.remember { s.user.as_str() } else { "" },
         u8::from(s.remember),
-        u8::from(s.timeseal)
+        u8::from(s.timeseal),
+        s.server,
+        u8::from(s.lichess_remember)
     );
     let _ = std::fs::write(dir.join("fics.txt"), text);
 }
@@ -163,4 +171,19 @@ pub fn forget(user: &str) {
     if !user.is_empty() {
         store::delete(user);
     }
+}
+
+/// The Lichess access token is kept under this name in the secure store.
+const LICHESS_ENTRY: &str = "lichess-token";
+
+pub fn lichess_token() -> Option<String> {
+    store::get(LICHESS_ENTRY).filter(|t| !t.is_empty())
+}
+
+pub fn set_lichess_token(token: &str) -> bool {
+    store::set(LICHESS_ENTRY, token)
+}
+
+pub fn forget_lichess_token() {
+    store::delete(LICHESS_ENTRY);
 }

@@ -8,7 +8,11 @@ use crate::storage::{self, GameKind, SavedGame};
 impl App {
     /// The server of the online game on the board.
     pub fn online_kind(&self) -> GameKind {
-        GameKind::Fics
+        if self.online.game.as_ref().is_some_and(|g| g.lichess) {
+            GameKind::Lichess
+        } else {
+            GameKind::Fics
+        }
     }
 
     /// How the game on the board is played, and its online number; `None`

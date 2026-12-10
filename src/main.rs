@@ -13,6 +13,7 @@ mod credentials;
 mod external;
 mod fics;
 mod icons;
+mod lichess;
 mod online;
 mod online_ui;
 mod opponents;
@@ -1032,7 +1033,7 @@ impl App {
                     .game
                     .as_ref()
                     .is_some_and(|g| (g.relation == 1 || g.relation == -1) && !g.archived);
-                if played && self.online.session.is_online() {
+                if played && self.online.is_online() {
                     self.apply_online(online::OnlineAction::Rematch);
                 } else {
                     self.tab = Tab::Online;
@@ -3446,6 +3447,31 @@ async fn main() {
     // MYCHESS_FICS_AUTO=guest connects to FICS as a guest at startup.
     if std::env::var("MYCHESS_FICS_AUTO").is_ok_and(|v| v == "guest") {
         app.apply(Action::Online(online::OnlineAction::Guest));
+    }
+    // MYCHESS_LICHESS_AUTO=<token> (or "guest") connects to Lichess at
+    // startup (with MYCHESS_LICHESS_URL for a local test server);
+    // MYCHESS_ONLINE_VIEW=seeks|create|games|history|chat|console picks the page.
+    if let Ok(t) = std::env::var("MYCHESS_LICHESS_AUTO") {
+        app.apply(Action::Online(online::OnlineAction::SetServer(
+            online::Server::Lichess,
+        )));
+        if t == "guest" {
+            app.apply(Action::Online(online::OnlineAction::Guest));
+        } else {
+            app.online.token.text = t;
+            app.apply(Action::Online(online::OnlineAction::Connect));
+        }
+    }
+    if let Ok(v) = std::env::var("MYCHESS_ONLINE_VIEW") {
+        use online::OnlineView as V;
+        app.online.view = match v.as_str() {
+            "create" => V::Create,
+            "games" => V::Games,
+            "history" => V::History,
+            "chat" => V::Chat,
+            "console" => V::Console,
+            _ => V::Seeks,
+        };
     }
     // MYCHESS_RES=2000 draws at twice the optimal resolution (to check a
     // Retina-like render scale on a standard screen).
