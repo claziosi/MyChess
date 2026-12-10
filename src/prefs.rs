@@ -128,6 +128,7 @@ impl App {
             ("en_ligne_standard", flag(o.standard_only)),
             ("en_ligne_sans_ordinateurs", flag(o.hide_computers)),
             ("offre_minutes", o.seek_base.to_string()),
+            ("ia_lichess_niveau", o.ai_level.to_string()),
             ("offre_increment", o.seek_inc.to_string()),
             ("offre_classee", flag(o.seek_rated)),
             (
@@ -225,6 +226,7 @@ impl App {
                 "en_ligne_standard" => o.standard_only = on,
                 "en_ligne_sans_ordinateurs" => o.hide_computers = on,
                 "offre_minutes" => o.seek_base = num().unwrap_or(o.seek_base),
+                "ia_lichess_niveau" => o.ai_level = num().unwrap_or(o.ai_level).clamp(1, 8),
                 "offre_increment" => o.seek_inc = num().unwrap_or(o.seek_inc),
                 "offre_classee" => o.seek_rated = on,
                 "offre_couleur" => o.seek_color = pick(v, &SIDES),

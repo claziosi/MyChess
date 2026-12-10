@@ -13,8 +13,8 @@
 //! the FICS one, so the interface and the game logic are shared.
 
 use crate::fics::{
-    ChatMsg, ConnState, GameEnd, GameEntry, GameType, HistoryEntry, Lobby, MoveList, Notice,
-    Offer, Seek, Style12,
+    ChatMsg, ConnState, GameEnd, GameEntry, GameType, HistoryEntry, Lobby, MoveList, Notice, Offer,
+    Seek, Style12,
 };
 use chess_engine::{Color, Move, Position};
 use serde_json::Value;
@@ -121,15 +121,13 @@ fn dec(text: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'+' => out.push(b' '),
-            b'%' if i + 2 < b.len() => {
-                match u8::from_str_radix(&text[i + 1..i + 3], 16) {
-                    Ok(v) => {
-                        out.push(v);
-                        i += 2;
-                    }
-                    Err(_) => out.push(b'%'),
+            b'%' if i + 2 < b.len() => match u8::from_str_radix(&text[i + 1..i + 3], 16) {
+                Ok(v) => {
+                    out.push(v);
+                    i += 2;
                 }
-            }
+                Err(_) => out.push(b'%'),
+            },
             c => out.push(c),
         }
         i += 1;
@@ -287,7 +285,6 @@ fn end_code(status: &str) -> &'static str {
         "stalemate" => "Stm",
         "timeout" => "Dis",
         "outoftime" => "Fla",
-        "draw" => "Agr",
         "insufficientMaterialClaim" => "NM",
         _ => "",
     }
@@ -328,7 +325,11 @@ pub fn style12_from_fen(fen: &str) -> Option<Style12> {
     Some(Style12 {
         ranks,
         white_to_move: f.get(1).copied().unwrap_or("w") != "b",
-        double_push: ep.bytes().next().filter(|c| (b'a'..=b'h').contains(c)).map(|c| c - b'a'),
+        double_push: ep
+            .bytes()
+            .next()
+            .filter(|c| (b'a'..=b'h').contains(c))
+            .map(|c| c - b'a'),
         castle: [
             castle.contains('K'),
             castle.contains('Q'),
@@ -388,7 +389,9 @@ fn error_text(code: u16, body: &str) -> String {
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| body.chars().take(160).collect());
     match code {
-        401 => format!("Jeton refusé ou expiré (401) {msg}").trim().to_string(),
+        401 => format!("Jeton refusé ou expiré (401) {msg}")
+            .trim()
+            .to_string(),
         403 => format!("Action interdite pour ce compte (403) : {msg}"),
         404 => format!("Introuvable (404) : {msg}"),
         429 => "Trop de requêtes : Lichess demande d'attendre une minute (429)".into(),
@@ -473,7 +476,10 @@ impl Http {
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&text).or_else(|_| Ok(Value::String(text)))
+        match serde_json::from_str(&text) {
+            Ok(v) => Ok(v),
+            Err(_) => Ok(Value::String(text)),
+        }
     }
 
     /// A streamed answer, one JSON object per line, until it ends or `stop`.
@@ -691,8 +697,9 @@ impl Session {
             }
             None => {
                 self.lobby.state = ConnState::Online;
-                self.lobby
-                    .log(format!("{base} sans compte : observation, historiques, fiches"));
+                self.lobby.log(format!(
+                    "{base} sans compte : observation, historiques, fiches"
+                ));
                 self.notices.push(Notice::Info(
                     "Lichess sans compte : vous pouvez observer, voir les historiques et les fiches".into(),
                 ));
@@ -952,7 +959,11 @@ impl Session {
             }
             Ev::Game(num, v) => self.on_game_line(num, v),
             Ev::GameStreamError(num, e) => {
-                if self.follow.as_ref().is_some_and(|f| f.num == num && !f.ended) {
+                if self
+                    .follow
+                    .as_ref()
+                    .is_some_and(|f| f.num == num && !f.ended)
+                {
                     self.lobby.log(format!("Partie : {e}"));
                     if e.contains("(404)") || e.contains("(403)") {
                         self.info(e);
@@ -1128,7 +1139,8 @@ impl Session {
                     sans,
                     result: "*".into(),
                     reason: String::new(),
-                    custom_start: !initial.is_empty() && start_position(&initial).hash() != Position::start().hash(),
+                    custom_start: !initial.is_empty()
+                        && start_position(&initial).hash() != Position::start().hash(),
                 };
                 self.notices.push(Notice::MoveList(ml));
             }
@@ -1143,7 +1155,9 @@ impl Session {
                     "created" | "started" | ""
                 );
                 if finished {
-                    self.info(format!("{who} ne joue pas en ce moment (dernière partie terminée)"));
+                    self.info(format!(
+                        "{who} ne joue pas en ce moment (dernière partie terminée)"
+                    ));
                     return;
                 }
                 let ours = [&v["players"]["white"], &v["players"]["black"]]
@@ -1503,7 +1517,10 @@ impl Session {
     /// A state of a game we play: moves, clocks, offers, end.
     fn apply_state(&mut self, st: &Value) {
         let f = self.follow.as_mut().unwrap();
-        f.moves = s(&st["moves"]).split_whitespace().map(String::from).collect();
+        f.moves = s(&st["moves"])
+            .split_whitespace()
+            .map(String::from)
+            .collect();
         f.white_ms = n(&st["wtime"]);
         f.black_ms = n(&st["btime"]);
         let status = s(&st["status"]);
@@ -1578,7 +1595,8 @@ impl Session {
         let num = f.num;
         self.mine.retain(|e| e.id != num);
         self.clear_game_offers();
-        self.lobby.log(format!("Fin de partie : {} ({})", end.result, end.reason));
+        self.lobby
+            .log(format!("Fin de partie : {} ({})", end.result, end.reason));
         self.notices.push(Notice::GameEnd(end));
     }
 
@@ -1759,7 +1777,11 @@ impl Session {
             form.push(("rated".into(), g.rated.to_string()));
             form.push(("rematchOf".into(), g.id.clone()));
             self.expecting = true;
-            self.post(Req::Challenge, &format!("/api/challenge/{}", enc(&g.opponent)), form);
+            self.post(
+                Req::Challenge,
+                &format!("/api/challenge/{}", enc(&g.opponent)),
+                form,
+            );
         }
     }
 
@@ -1832,7 +1854,14 @@ impl Session {
     }
 
     /// A public seek: the server pairs us with someone (not for BOTs).
-    pub fn seek(&mut self, base_min: u32, inc: u32, rated: bool, color: Option<bool>, range: (u32, u32)) {
+    pub fn seek(
+        &mut self,
+        base_min: u32,
+        inc: u32,
+        rated: bool,
+        color: Option<bool>,
+        range: (u32, u32),
+    ) {
         if self.bot {
             self.info("Les comptes BOT ne peuvent pas chercher d'adversaire : défiez un joueur");
             return;
@@ -1893,7 +1922,14 @@ impl Session {
         self.remove_offer(OFFER_SEEK);
     }
 
-    pub fn challenge(&mut self, who: &str, base_min: u32, inc: u32, rated: bool, color: Option<bool>) {
+    pub fn challenge(
+        &mut self,
+        who: &str,
+        base_min: u32,
+        inc: u32,
+        rated: bool,
+        color: Option<bool>,
+    ) {
         let mut form = vec![
             ("rated".to_string(), rated.to_string()),
             ("variant".to_string(), "standard".to_string()),
@@ -1904,7 +1940,11 @@ impl Session {
             form.push(("clock.increment".into(), inc.to_string()));
         }
         self.expecting = true;
-        self.post(Req::Challenge, &format!("/api/challenge/{}", enc(who.trim())), form);
+        self.post(
+            Req::Challenge,
+            &format!("/api/challenge/{}", enc(who.trim())),
+            form,
+        );
     }
 
     /// A game against Lichess's own AI (levels 1 to 8).
@@ -2018,11 +2058,15 @@ impl Session {
             } else {
                 "Casual".into()
             },
-            sans: s(&g["moves"]).split_whitespace().map(String::from).collect(),
+            sans: s(&g["moves"])
+                .split_whitespace()
+                .map(String::from)
+                .collect(),
             result: result_of(&status, &winner),
             reason: french_status(&status, &winner),
             custom_start: !playable_variant(&variant_key(g))
-                || (!initial.is_empty() && start_position(&initial).hash() != Position::start().hash()),
+                || (!initial.is_empty()
+                    && start_position(&initial).hash() != Position::start().hash()),
         };
         self.notices.push(Notice::MoveList(ml));
     }
@@ -2110,17 +2154,11 @@ impl Session {
         self.cancel_oauth();
         let listener = std::net::TcpListener::bind("127.0.0.1:0")
             .map_err(|e| format!("Port local indisponible : {e}"))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| e.to_string())?
-            .port();
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let verifier = base64url(&random_bytes(32));
-        let challenge = base64url(
-            ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref(),
-        );
+        let challenge =
+            base64url(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref());
         let state = base64url(&random_bytes(12));
         let redirect = format!("http://127.0.0.1:{port}/");
         let base = base_url();
@@ -2209,7 +2247,9 @@ fn oauth_wait(
             .collect();
         if params.get("state").map(String::as_str) != Some(state) {
             // Not our answer (a favicon, another page): keep waiting.
-            let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = sock.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
             continue;
         }
         let (ok, msg) = match (params.get("code"), params.get("error")) {
@@ -2302,10 +2342,6 @@ fn challenge_params(c: &Value) -> String {
         "black" => parts.push("il prend les noirs".into()),
         _ => {}
     }
-    let r = n(&c["challenger"]["rating"]);
-    if r > 0 {
-        parts.insert(0, format!("{r}"));
-    }
     parts.join(" · ")
 }
 
@@ -2374,7 +2410,8 @@ fn playing_entry(num: u32, g: &Value, me: &str) -> GameEntry {
 fn history_entry(i: usize, g: &Value, who: &str) -> HistoryEntry {
     let p = &g["players"];
     let white_name = player_name(&p["white"]);
-    let is_white = white_name.eq_ignore_ascii_case(who) || player_id(&p["white"]) == who.to_lowercase();
+    let is_white =
+        white_name.eq_ignore_ascii_case(who) || player_id(&p["white"]) == who.to_lowercase();
     let (mine, theirs) = if is_white {
         (&p["white"], &p["black"])
     } else {
@@ -2386,7 +2423,13 @@ fn history_entry(i: usize, g: &Value, who: &str) -> HistoryEntry {
         "white" if is_white => "+",
         "black" if !is_white => "+",
         "white" | "black" => "-",
-        _ if matches!(status.as_str(), "aborted" | "noStart" | "started" | "created") => "*",
+        _ if matches!(
+            status.as_str(),
+            "aborted" | "noStart" | "started" | "created"
+        ) =>
+        {
+            "*"
+        }
         _ => "=",
     };
     let date = g["createdAt"]
@@ -2496,7 +2539,11 @@ fn profile_text(v: &Value) -> String {
         if games == 0 && runs == 0 {
             continue;
         }
-        let prov = if p["prov"].as_bool() == Some(true) { "?" } else { "" };
+        let prov = if p["prov"].as_bool() == Some(true) {
+            "?"
+        } else {
+            ""
+        };
         l.push(if games > 0 {
             format!("{label} : {}{prov} ({games} parties)", n(&p["rating"]))
         } else {
@@ -2546,15 +2593,17 @@ mod tests {
     fn pkce_challenge_rfc7636() {
         // RFC 7636, appendix B.
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        let c = base64url(
-            ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref(),
-        );
+        let c =
+            base64url(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref());
         assert_eq!(c, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
     }
 
     #[test]
     fn encoding() {
-        assert_eq!(enc("http://127.0.0.1:80/"), "http%3A%2F%2F127.0.0.1%3A80%2F");
+        assert_eq!(
+            enc("http://127.0.0.1:80/"),
+            "http%3A%2F%2F127.0.0.1%3A80%2F"
+        );
         assert_eq!(dec("a%20b+c"), "a b c");
         assert_eq!(dec(&enc("é & ?")), "é & ?");
     }
@@ -2611,7 +2660,12 @@ mod tests {
     #[test]
     #[ignore]
     fn fake_server() {
-        fn wait(s: &mut Session, all: &mut Vec<Notice>, what: &str, ok: impl Fn(&Session, &[Notice]) -> bool) {
+        fn wait(
+            s: &mut Session,
+            all: &mut Vec<Notice>,
+            what: &str,
+            ok: impl Fn(&Session, &[Notice]) -> bool,
+        ) {
             for _ in 0..150 {
                 all.extend(s.poll());
                 if ok(s, all) {
@@ -2630,13 +2684,22 @@ mod tests {
         let mut s = Session::new();
         let mut all = Vec::new();
         s.connect(Some("lip_test".into()));
-        wait(&mut s, &mut all, "login", |_, a| a.iter().any(|n| matches!(n, Notice::LoggedIn(m) if m == "Testeur")));
+        wait(&mut s, &mut all, "login", |_, a| {
+            a.iter()
+                .any(|n| matches!(n, Notice::LoggedIn(m) if m == "Testeur"))
+        });
         assert!(!s.bot);
-        wait(&mut s, &mut all, "challenge", |s, _| s.seeks.len() == 1 && s.offers.iter().any(|o| o.kind == "match" && !o.from_me));
+        wait(&mut s, &mut all, "challenge", |s, _| {
+            s.seeks.len() == 1 && s.offers.iter().any(|o| o.kind == "match" && !o.from_me)
+        });
         let id = *s.seeks.keys().next().unwrap();
         s.accept_offer(id);
-        wait(&mut s, &mut all, "game", |_, a| last_board(a).is_some_and(|b| b.relation == 1 && b.is_start()));
-        assert!(all.iter().any(|n| matches!(n, Notice::GameInfo { rated: true, .. })));
+        wait(&mut s, &mut all, "game", |_, a| {
+            last_board(a).is_some_and(|b| b.relation == 1 && b.is_start())
+        });
+        assert!(all
+            .iter()
+            .any(|n| matches!(n, Notice::GameInfo { rated: true, .. })));
         assert!(s.seeks.is_empty(), "accepted challenge leaves the list");
         let mut pos = Position::start();
         for (mine, theirs) in [("e2e4", "e7e5"), ("g1f3", "b8c6"), ("f1c4", "g8f6")] {
@@ -2646,28 +2709,56 @@ mod tests {
             let r = pos.parse_uci(theirs).unwrap();
             pos = pos.make_move(r);
             let want = style12_from_fen(&pos.to_fen()).unwrap().ranks;
-            wait(&mut s, &mut all, theirs, |_, a| last_board(a).is_some_and(|b| b.ranks == want && b.relation == 1));
+            wait(&mut s, &mut all, theirs, |_, a| {
+                last_board(a).is_some_and(|b| b.ranks == want && b.relation == 1)
+            });
         }
-        assert!(all.iter().any(|n| matches!(n, Notice::Chat(c) if c.from == "Alice")));
+        assert!(all
+            .iter()
+            .any(|n| matches!(n, Notice::Chat(c) if c.from == "Alice")));
         // Alice offers a draw after three moves.
-        wait(&mut s, &mut all, "draw offer", |s, _| s.offers.iter().any(|o| o.kind == "draw" && !o.from_me));
+        wait(&mut s, &mut all, "draw offer", |s, _| {
+            s.offers.iter().any(|o| o.kind == "draw" && !o.from_me)
+        });
         s.accept_offer(OFFER_DRAW);
-        wait(&mut s, &mut all, "end", |_, a| a.iter().any(|n| matches!(n, Notice::GameEnd(e) if e.result == "1/2-1/2")));
+        wait(&mut s, &mut all, "end", |_, a| {
+            a.iter()
+                .any(|n| matches!(n, Notice::GameEnd(e) if e.result == "1/2-1/2"))
+        });
         // History, player card, TV.
         s.load_history("Testeur");
-        wait(&mut s, &mut all, "history", |s, _| s.history.as_ref().is_some_and(|h| h.2.len() == 3));
+        wait(&mut s, &mut all, "history", |s, _| {
+            s.history.as_ref().is_some_and(|h| h.2.len() == 3)
+        });
         all.clear();
         s.load_game(2);
-        wait(&mut s, &mut all, "moves", |_, a| a.iter().any(|n| matches!(n, Notice::MoveList(m) if m.sans.len() == 7 && m.result == "1-0")));
+        wait(&mut s, &mut all, "moves", |_, a| {
+            a.iter()
+                .any(|n| matches!(n, Notice::MoveList(m) if m.sans.len() == 7 && m.result == "1-0"))
+        });
         s.load_finger("Bob");
-        wait(&mut s, &mut all, "card", |s, _| s.finger.as_ref().is_some_and(|f| f.1.contains("Blitz : 1720")));
+        wait(&mut s, &mut all, "card", |s, _| {
+            s.finger
+                .as_ref()
+                .is_some_and(|f| f.1.contains("Blitz : 1720"))
+        });
         s.refresh_games();
-        wait(&mut s, &mut all, "tv", |s, _| !s.games_loading && s.games.len() >= 3);
+        wait(&mut s, &mut all, "tv", |s, _| {
+            !s.games_loading && s.games.len() >= 3
+        });
         // Observe a TV game: its moves arrive.
-        let tv = s.games.iter().find(|g| g.status.contains("Blitz")).unwrap().id;
+        let tv = s
+            .games
+            .iter()
+            .find(|g| g.status.contains("Blitz"))
+            .unwrap()
+            .id;
         all.clear();
         s.observe(tv);
-        wait(&mut s, &mut all, "observed move", |_, a| last_board(a).is_some_and(|b| b.relation == 0 && b.ranks[4] == "----P---" && !b.white_to_move));
+        wait(&mut s, &mut all, "observed move", |_, a| {
+            last_board(a)
+                .is_some_and(|b| b.relation == 0 && b.ranks[4] == "----P---" && !b.white_to_move)
+        });
         s.unobserve();
         // OAuth: the fake /oauth sends the browser straight back.
         let url = s.start_oauth().unwrap();
@@ -2675,7 +2766,9 @@ mod tests {
             let _ = ureq::get(&url).call();
         });
         all.clear();
-        wait(&mut s, &mut all, "oauth login", |s, a| s.new_token.is_some() || a.iter().any(|n| matches!(n, Notice::LoggedIn(_))));
+        wait(&mut s, &mut all, "oauth login", |s, a| {
+            s.new_token.is_some() || a.iter().any(|n| matches!(n, Notice::LoggedIn(_)))
+        });
         assert_eq!(s.new_token.as_deref(), Some("lip_test"));
         s.disconnect();
     }

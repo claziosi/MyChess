@@ -229,10 +229,10 @@ impl Online {
             }
         }
         Online {
-            server: if saved.server == "lichess" {
-                Server::Lichess
-            } else {
+            server: if saved.server == "fics" {
                 Server::Fics
+            } else {
+                Server::Lichess
             },
             session: Session::new(),
             lichess: lichess::Session::new(),
@@ -396,6 +396,11 @@ impl App {
                     }
                 }
                 self.toast = Some((msg, now));
+                if self.online.is_lichess() {
+                    // Fill the page shown (games, history) now that we know who we are.
+                    let v = self.online.view;
+                    self.apply_online(OnlineAction::View(v));
+                }
                 if self.online.who.text.is_empty() {
                     self.online.who.text = me;
                 }
@@ -530,8 +535,7 @@ impl App {
         let lichess = self.online.is_lichess();
         let new = current.is_none_or(|g| {
             g.number != s.game || g.archived || g.result.is_some() || g.lichess != lichess
-        })
-            || self.mode != Mode::Online;
+        }) || self.mode != Mode::Online;
         if new {
             if self.mode == Mode::VsComputer || self.mode == Mode::TwoPlayers {
                 // Leaving a local game: its search stops.
@@ -1152,7 +1156,8 @@ impl App {
                         if !lichess::open_url(&url) {
                             miniquad::window::clipboard_set(&url);
                             self.toast = Some((
-                                "Ouvrez le lien copié dans le presse-papiers avec votre navigateur".into(),
+                                "Ouvrez le lien copié dans le presse-papiers avec votre navigateur"
+                                    .into(),
                                 now,
                             ));
                         }

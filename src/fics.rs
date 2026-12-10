@@ -1091,8 +1091,9 @@ pub fn parse_chat(line: &str) -> Option<ChatMsg> {
 
 // ----- session -----------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum ConnState {
+    #[default]
     Disconnected,
     Connecting,
     LoggingIn,
@@ -1170,12 +1171,6 @@ pub struct Lobby {
     pub unread_chat: usize,
 }
 
-impl Default for ConnState {
-    fn default() -> Self {
-        ConnState::Disconnected
-    }
-}
-
 impl Lobby {
     pub fn log(&mut self, line: String) {
         self.console.push_back(line);
@@ -1241,7 +1236,10 @@ impl Session {
 
     pub fn connect(&mut self, host: &str, port: u16, timeseal: bool, login: Login) {
         self.disconnect();
-        let (console, chat) = (std::mem::take(&mut self.console), std::mem::take(&mut self.chat));
+        let (console, chat) = (
+            std::mem::take(&mut self.console),
+            std::mem::take(&mut self.chat),
+        );
         *self = Session::new();
         self.console = console;
         self.chat = chat;

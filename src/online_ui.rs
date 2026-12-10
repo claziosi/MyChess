@@ -125,7 +125,11 @@ impl App {
                 } else {
                     o.lobby().me.clone()
                 };
-                let bot = if o.is_lichess() && o.lichess.bot { " (BOT)" } else { "" };
+                let bot = if o.is_lichess() && o.lichess.bot {
+                    " (BOT)"
+                } else {
+                    ""
+                };
                 (format!("● {} · {me}{bot}", o.server.name()), GREEN)
             }
             ConnState::Connecting => ("Connexion…".to_string(), BRASS),
@@ -172,13 +176,27 @@ impl App {
         let mut flow = Flow::new(area.x, y, area.w, u * 1.9, u * 0.4);
         for (label, sv) in [("Lichess", Server::Lichess), ("FICS", Server::Fics)] {
             let w = text_width(label, &gfx.fonts.bold, fs) + u * 2.0;
-            if chip(flow.next(w), label, &gfx.fonts.bold, fs, self.online.server == sv) && !busy {
+            if chip(
+                flow.next(w),
+                label,
+                &gfx.fonts.bold,
+                fs,
+                self.online.server == sv,
+            ) && !busy
+            {
                 out = act(OA::SetServer(sv));
             }
         }
         y = flow.bottom() + u * 0.7;
         if self.online.is_lichess() {
-            return self.draw_lichess_login(Rect::new(area.x, y, area.w, area.y + area.h - y), u, gfx, state).or(out);
+            return self
+                .draw_lichess_login(
+                    Rect::new(area.x, y, area.w, area.y + area.h - y),
+                    u,
+                    gfx,
+                    state,
+                )
+                .or(out);
         }
         if let ConnState::Failed(why) = state {
             for l in wrap(why, &gfx.fonts.bold, fs, area.w) {
@@ -578,7 +596,10 @@ impl App {
         }
         for (label, on) in [
             ("Échecs classiques seuls", o.standard_only),
-            (if li { "Sans BOT" } else { "Sans ordinateurs" }, o.hide_computers),
+            (
+                if li { "Sans BOT" } else { "Sans ordinateurs" },
+                o.hide_computers,
+            ),
         ] {
             let w = text_width(label, &gfx.fonts.regular, small) + u * 1.2;
             if chip(flow.next(w), label, &gfx.fonts.regular, small, on) {
@@ -728,7 +749,14 @@ impl App {
         if li && o.lichess.guest {
             let msg = "Connectez-vous avec un compte Lichess (jeton ou navigateur) pour chercher un adversaire, défier un joueur ou l'IA.";
             for l in wrap(msg, &gfx.fonts.regular, small, area.w) {
-                text(&l, area.x, y + small * 1.2, &gfx.fonts.regular, small, MUTED);
+                text(
+                    &l,
+                    area.x,
+                    y + small * 1.2,
+                    &gfx.fonts.regular,
+                    small,
+                    MUTED,
+                );
                 y += small * 1.4;
             }
             return out;
@@ -946,13 +974,18 @@ impl App {
         }
         if li && !bot {
             let label = if o.bot_confirm.is_some_and(|t| get_time() - t < 6.0) {
-                "Confirmer : passer en BOT"
+                "Confirmer : BOT"
             } else {
-                "Passer ce compte en BOT…"
+                "Passer en BOT…"
             };
             let bw = text_width(label, &gfx.fonts.regular, small) + u * 1.6;
+            let mut bx = area.x + w + u * 0.5;
+            if bx + bw > area.x + area.w {
+                y += u * 2.2;
+                bx = area.x;
+            }
             if button(
-                Rect::new(area.x + area.w - bw, y, bw, u * 1.8),
+                Rect::new(bx, y, bw, u * 1.8),
                 label,
                 &gfx.fonts.regular,
                 small,
@@ -1262,8 +1295,9 @@ impl App {
             };
             let right = format!(
                 "{}{}+{} {}{}",
-                if li && !e.date.is_empty() {
-                    format!("{} · ", e.date)
+                if li && e.date.len() == 10 {
+                    // "2026-12-10" → "10/12"
+                    format!("{}/{} · ", &e.date[8..10], &e.date[5..7])
                 } else {
                     String::new()
                 },
