@@ -393,41 +393,47 @@ impl App {
                     return Err("Stockfish n'est pas disponible.".into());
                 };
                 let engine = self.stockfish.clone();
-                // The next game against Stockfish sets its options again.
-                self.stockfish_new_game.store(true, Ordering::Relaxed);
                 std::thread::spawn(move || {
-                    let mut guard = engine.lock().unwrap();
-                    if guard.is_none() {
-                        match UciEngine::start(&source) {
-                            Ok(e) => *guard = Some(e),
-                            Err(e) => {
-                                let _ = tx.send(Err(format!("Stockfish n'a pas démarré : {e}")));
-                                return;
-                            }
-                        }
-                    }
-                    let e = guard.as_mut().unwrap();
-                    e.configure(SfStrength::Full, threads, 128);
-                    e.new_game();
                     let mut out = Vec::new();
                     for (i, pos) in positions.iter().enumerate() {
                         if s.load(Ordering::Relaxed) {
                             return;
                         }
-                        let pe = review::terminal_eval(pos).unwrap_or_else(|| {
-                            let a = e.analyse(&moves[..i], &format!("movetime {ms}"), &s);
-                            let pv = parse_line(pos, &a.pv);
-                            let best = a
-                                .best
-                                .as_deref()
-                                .and_then(|b| pos.parse_uci(b))
-                                .or(pv.first().copied());
-                            PosEval {
-                                eval: a.score.map_or(Eval::Cp(0), to_review_eval),
-                                best,
-                                pv,
+                        let pe = match review::terminal_eval(pos) {
+                            Some(pe) => pe,
+                            None => {
+                                // The engine is taken for one position at a
+                                // time: a game against Stockfish going on
+                                // meanwhile still gets its moves.
+                                let mut guard = engine.lock().unwrap();
+                                if guard.is_none() {
+                                    match UciEngine::start(&source) {
+                                        Ok(e) => *guard = Some(e),
+                                        Err(e) => {
+                                            let _ = tx.send(Err(format!(
+                                                "Stockfish n'a pas démarré : {e}"
+                                            )));
+                                            return;
+                                        }
+                                    }
+                                }
+                                let e = guard.as_mut().unwrap();
+                                e.configure(SfStrength::Full, threads, external::SF_HASH_MB);
+                                let a = e.analyse(&moves[..i], &format!("movetime {ms}"), &s);
+                                drop(guard);
+                                let pv = parse_line(pos, &a.pv);
+                                let best = a
+                                    .best
+                                    .as_deref()
+                                    .and_then(|b| pos.parse_uci(b))
+                                    .or(pv.first().copied());
+                                PosEval {
+                                    eval: a.score.map_or(Eval::Cp(0), to_review_eval),
+                                    best,
+                                    pv,
+                                }
                             }
-                        });
+                        };
                         out.push(pe);
                         d.store(i + 1, Ordering::Relaxed);
                     }
