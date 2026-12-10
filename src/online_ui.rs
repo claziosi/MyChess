@@ -1,16 +1,27 @@
-//! The "En ligne" tab: FICS login, seek list with filters, seek and
-//! challenge creation, games to observe, history / journal / player card,
-//! chat and a console for any server command.
+//! The "En ligne" tab: choice of the server (FICS or Lichess), login, seek
+//! or challenge list with filters, seek and challenge creation, games to
+//! observe, history / journal / player card, chat and a console for any
+//! server command.
 
 use super::*;
 use crate::fics::{ConnState, GameType};
-use crate::online::{HistoryKind, OnlineAction as OA, OnlineView, Speed};
+use crate::online::{HistoryKind, OnlineAction as OA, OnlineView, Server, Speed};
 
 const GREEN: Color = Color::new(0.47, 0.71, 0.24, 1.0);
 const RED: Color = Color::new(0.86, 0.38, 0.38, 1.0);
 
 fn act(a: OA) -> Option<Action> {
     Some(Action::Online(a))
+}
+
+/// Name of a kind of game, in the words of the server.
+fn kind_label(k: GameType, lichess: bool) -> &'static str {
+    match (k, lichess) {
+        (GameType::Lightning, true) => "bullet",
+        (GameType::Standard, true) => "rapide",
+        (GameType::Untimed, true) => "correspondance",
+        _ => k.label(),
+    }
 }
 
 /// "1500" or "----" for unrated players.
@@ -102,12 +113,21 @@ fn stepper(
 
 impl App {
     pub fn draw_online_tab(&mut self, area: Rect, u: f32, gfx: &Gfx) -> Option<Action> {
-        let state = self.online.session.state.clone();
+        let state = self.online.lobby().state.clone();
         // Title and connection status.
         let y = self.tab_title("En ligne", area, u, gfx);
         let fs = (u * 0.85).round();
         let (status, color) = match &state {
-            ConnState::Online => (format!("● {}", self.online.session.me), GREEN),
+            ConnState::Online => {
+                let o = &self.online;
+                let me = if o.lobby().me.is_empty() {
+                    "sans compte".to_string()
+                } else {
+                    o.lobby().me.clone()
+                };
+                let bot = if o.is_lichess() && o.lichess.bot { " (BOT)" } else { "" };
+                (format!("● {} · {me}{bot}", o.server.name()), GREEN)
+            }
             ConnState::Connecting => ("Connexion…".to_string(), BRASS),
             ConnState::LoggingIn => ("Identification…".to_string(), BRASS),
             ConnState::Failed(_) => ("Échec".to_string(), RED),
@@ -148,6 +168,18 @@ impl App {
         let small = (u * 0.78).round();
         let mut y = area.y;
         let busy = matches!(state, ConnState::Connecting | ConnState::LoggingIn);
+        // The server.
+        let mut flow = Flow::new(area.x, y, area.w, u * 1.9, u * 0.4);
+        for (label, sv) in [("Lichess", Server::Lichess), ("FICS", Server::Fics)] {
+            let w = text_width(label, &gfx.fonts.bold, fs) + u * 2.0;
+            if chip(flow.next(w), label, &gfx.fonts.bold, fs, self.online.server == sv) && !busy {
+                out = act(OA::SetServer(sv));
+            }
+        }
+        y = flow.bottom() + u * 0.7;
+        if self.online.is_lichess() {
+            return self.draw_lichess_login(Rect::new(area.x, y, area.w, area.y + area.h - y), u, gfx, state).or(out);
+        }
         if let ConnState::Failed(why) = state {
             for l in wrap(why, &gfx.fonts.bold, fs, area.w) {
                 text(&l, area.x, y + fs, &gfx.fonts.bold, fs, RED);
@@ -260,6 +292,150 @@ impl App {
         out
     }
 
+    fn draw_lichess_login(
+        &mut self,
+        area: Rect,
+        u: f32,
+        gfx: &Gfx,
+        state: &ConnState,
+    ) -> Option<Action> {
+        let mut out = None;
+        let fs = (u * 0.9).round();
+        let small = (u * 0.78).round();
+        let mut y = area.y;
+        let busy = matches!(state, ConnState::Connecting | ConnState::LoggingIn);
+        if let ConnState::Failed(why) = state {
+            for l in wrap(why, &gfx.fonts.bold, fs, area.w) {
+                text(&l, area.x, y + fs, &gfx.fonts.bold, fs, RED);
+                y += fs * 1.4;
+            }
+            y += u * 0.3;
+        }
+        let bh = u * 2.3;
+        let fh = u * 2.2;
+        if busy {
+            let msg = if *state == ConnState::Connecting {
+                "Autorisez MyChess dans la page Lichess ouverte dans votre navigateur…"
+            } else {
+                "Connexion à Lichess…"
+            };
+            for l in wrap(msg, &gfx.fonts.regular, fs, area.w) {
+                text(&l, area.x, y + fs, &gfx.fonts.regular, fs, BRASS);
+                y += fs * 1.4;
+            }
+            y += u * 0.5;
+            if button(
+                Rect::new(area.x, y, area.w, bh),
+                "Annuler",
+                &gfx.fonts.regular,
+                fs,
+                false,
+            ) {
+                out = act(OA::Cancel);
+            }
+            return out;
+        }
+        let o = &mut self.online;
+        if lichess::OAUTH_AVAILABLE {
+            if button(
+                Rect::new(area.x, y, area.w, bh),
+                "Connexion par le navigateur (lichess.org)",
+                &gfx.fonts.bold,
+                fs,
+                true,
+            ) {
+                out = act(OA::LichessOAuth);
+            }
+            y += bh + u * 0.8;
+            text(
+                "ou avec un jeton d'accès personnel",
+                area.x,
+                y + small,
+                &gfx.fonts.regular,
+                small,
+                MUTED,
+            );
+        } else {
+            text(
+                "Jeton d'accès personnel Lichess",
+                area.x,
+                y + small,
+                &gfx.fonts.regular,
+                small,
+                MUTED,
+            );
+        }
+        y += u * 1.3;
+        let enter = o.token.draw(
+            Rect::new(area.x, y, area.w, fh),
+            "lip_… (collez votre jeton)",
+            &gfx.fonts.regular,
+            fs,
+        );
+        if enter {
+            out = act(OA::Connect);
+        }
+        y += fh + u * 0.6;
+        let mut flow = Flow::new(area.x, y, area.w, u * 1.9, u * 0.4);
+        let remember = format!("Mémoriser le jeton ({})", credentials::PASSWORD_STORE);
+        let rw = text_width(&remember, &gfx.fonts.regular, small) + u * 1.6;
+        if chip(
+            flow.next(rw),
+            &remember,
+            &gfx.fonts.regular,
+            small,
+            o.lichess_remember,
+        ) {
+            o.lichess_remember = !o.lichess_remember;
+        }
+        y = flow.bottom() + u * 0.8;
+        let third = (area.w - u * 1.0) / 3.0;
+        if button(
+            Rect::new(area.x, y, third, bh),
+            "Avec le jeton",
+            &gfx.fonts.bold,
+            small,
+            !lichess::OAUTH_AVAILABLE,
+        ) {
+            out = act(OA::Connect);
+        }
+        if button(
+            Rect::new(area.x + third + u * 0.5, y, third, bh),
+            "Créer un jeton",
+            &gfx.fonts.regular,
+            small,
+            false,
+        ) {
+            out = act(OA::LichessTokenPage);
+        }
+        if button(
+            Rect::new(area.x + 2.0 * (third + u * 0.5), y, third, bh),
+            "Sans compte",
+            &gfx.fonts.regular,
+            small,
+            false,
+        ) {
+            out = act(OA::Guest);
+        }
+        y += bh + u * 0.9;
+        let notes = [
+            "Compte gratuit sur lichess.org. MyChess ne voit jamais votre mot de passe : il reçoit un jeton limité au jeu, aux défis et aux messages, que vous pouvez révoquer à tout moment dans les réglages Lichess.",
+            "Vous jouez vous-même avec un compte normal (Board API). Pour que MyChess joue à votre place, il faut un compte BOT dédié (Bot API) : règle de Lichess.",
+            "Sans compte : observer des parties (Lichess TV), consulter historiques et fiches.",
+        ];
+        for n in notes {
+            for l in wrap(n, &gfx.fonts.regular, small, area.w) {
+                if y + small * 1.4 > area.y + area.h {
+                    break;
+                }
+                text(&l, area.x, y + small, &gfx.fonts.regular, small, MUTED);
+                y += small * 1.35;
+            }
+            y += small * 0.5;
+        }
+        out
+    }
+
     fn draw_online_session(&mut self, area: Rect, u: f32, gfx: &Gfx) -> Option<Action> {
         let mut out = None;
         let small = (u * 0.8).round();
@@ -267,9 +443,12 @@ impl App {
         let mut flow = Flow::new(area.x, area.y, area.w, u * 1.8, u * 0.3);
         for v in OnlineView::ALL {
             let label = match v {
+                OnlineView::Seeks if self.online.is_lichess() => {
+                    format!("Défis ({})", self.online.filtered_seeks().len())
+                }
                 OnlineView::Seeks => format!("Offres ({})", self.online.filtered_seeks().len()),
-                OnlineView::Chat if self.online.session.unread_chat > 0 => {
-                    format!("Chat ({})", self.online.session.unread_chat)
+                OnlineView::Chat if self.online.lobby().unread_chat > 0 => {
+                    format!("Chat ({})", self.online.lobby().unread_chat)
                 }
                 _ => v.label().to_string(),
             };
@@ -365,13 +544,14 @@ impl App {
         let mut out = None;
         let small = (u * 0.78).round();
         let o = &mut self.online;
+        let li = o.is_lichess();
         // Filters.
         let mut flow = Flow::new(area.x, area.y, area.w, u * 1.7, u * 0.3);
         for (label, sp) in [
             ("Toutes", Speed::All),
-            ("Éclair", Speed::Lightning),
+            (if li { "Bullet" } else { "Éclair" }, Speed::Lightning),
             ("Blitz", Speed::Blitz),
-            ("Lentes", Speed::Standard),
+            (if li { "Rapides" } else { "Lentes" }, Speed::Standard),
         ] {
             let w = text_width(label, &gfx.fonts.regular, small) + u * 1.2;
             if chip(
@@ -398,7 +578,7 @@ impl App {
         }
         for (label, on) in [
             ("Échecs classiques seuls", o.standard_only),
-            ("Sans ordinateurs", o.hide_computers),
+            (if li { "Sans BOT" } else { "Sans ordinateurs" }, o.hide_computers),
         ] {
             let w = text_width(label, &gfx.fonts.regular, small) + u * 1.2;
             if chip(flow.next(w), label, &gfx.fonts.regular, small, on) {
@@ -442,7 +622,11 @@ impl App {
         let lh = u * 2.1;
         let bottom = area.y + area.h - u * 0.2;
         if seeks.is_empty() {
-            let msg = if o.session.seeks.is_empty() {
+            let msg = if li && o.lichess.guest {
+                "Connectez-vous avec un compte Lichess pour recevoir des défis et jouer."
+            } else if li && o.lichess.seeks.is_empty() {
+                "Aucun défi reçu. Lichess ne publie pas la liste de ses offres : cherchez un adversaire, défiez un joueur ou l'IA dans « Créer »."
+            } else if o.lobby().seeks.is_empty() {
                 "Aucune offre pour l'instant. Créez la vôtre dans « Créer »."
             } else {
                 "Aucune offre ne correspond aux filtres."
@@ -487,7 +671,7 @@ impl App {
             } else {
                 format!("{}+{}", s.base_min, s.inc_secs)
             };
-            let kind = if s.kind == GameType::Variant {
+            let kind = if s.kind == GameType::Variant || (li && !s.kind_name.is_empty()) {
                 s.kind_name.clone()
             } else {
                 s.kind.label().to_string()
@@ -539,7 +723,16 @@ impl App {
         let mut out = None;
         let small = (u * 0.8).round();
         let o = &mut self.online;
+        let li = o.is_lichess();
         let mut y = area.y;
+        if li && o.lichess.guest {
+            let msg = "Connectez-vous avec un compte Lichess (jeton ou navigateur) pour chercher un adversaire, défier un joueur ou l'IA.";
+            for l in wrap(msg, &gfx.fonts.regular, small, area.w) {
+                text(&l, area.x, y + small * 1.2, &gfx.fonts.regular, small, MUTED);
+                y += small * 1.4;
+            }
+            return out;
+        }
         text("Cadence", area.x, y + small, &gfx.fonts.bold, small, IVORY);
         y += u * 1.2;
         let mut flow = Flow::new(area.x, y, area.w, u * 1.7, u * 0.3);
@@ -591,7 +784,7 @@ impl App {
         );
         y += sh_ + u * 0.5;
         let mut flow = Flow::new(area.x, y, area.w, u * 1.7, u * 0.3);
-        let guest = o.session.guest;
+        let guest = o.lobby().guest;
         for (label, rated) in [("Amicale", false), ("Classée", true)] {
             let w = text_width(label, &gfx.fonts.regular, small) + u * 1.2;
             if chip(
@@ -654,25 +847,39 @@ impl App {
         y += sh_ + u * 0.6;
         let bh = u * 2.2;
         let wide = (area.w - u * 0.5) * 0.6;
-        if button(
-            Rect::new(area.x, y, wide, bh),
-            "Publier l'offre",
-            &gfx.fonts.bold,
-            small,
-            true,
-        ) {
-            out = act(OA::Seek);
+        let bot = li && o.lichess.bot;
+        if !bot {
+            let seeking = li && o.lichess.seeking();
+            if button(
+                Rect::new(area.x, y, wide, bh),
+                if !li {
+                    "Publier l'offre"
+                } else if seeking {
+                    "Recherche en cours…"
+                } else {
+                    "Chercher un adversaire"
+                },
+                &gfx.fonts.bold,
+                small,
+                true,
+            ) {
+                out = act(OA::Seek);
+            }
+            if button(
+                Rect::new(area.x + wide + u * 0.5, y, area.w - wide - u * 0.5, bh),
+                if li {
+                    "Annuler la recherche"
+                } else {
+                    "Retirer mes offres"
+                },
+                &gfx.fonts.regular,
+                small,
+                false,
+            ) {
+                out = act(OA::Unseek);
+            }
+            y += bh + u * 0.7;
         }
-        if button(
-            Rect::new(area.x + wide + u * 0.5, y, area.w - wide - u * 0.5, bh),
-            "Retirer mes offres",
-            &gfx.fonts.regular,
-            small,
-            false,
-        ) {
-            out = act(OA::Unseek);
-        }
-        y += bh + u * 0.7;
         // Challenge a player.
         text(
             "Défier un joueur (mêmes réglages)",
@@ -701,6 +908,30 @@ impl App {
             out = act(OA::Challenge);
         }
         y += bh + u * 0.7;
+        if li {
+            // Lichess's own AI.
+            o.ai_level = stepper(
+                Rect::new(area.x, y, area.w * 0.55, bh * 0.8),
+                "IA Lichess niveau",
+                o.ai_level,
+                1,
+                (1, 8),
+                &o.ai_level.to_string(),
+                gfx,
+                u,
+            );
+            let bx = area.x + area.w * 0.55 + u * 0.5;
+            if button(
+                Rect::new(bx, y, area.x + area.w - bx, bh * 0.8),
+                "Défier l'IA",
+                &gfx.fonts.regular,
+                small,
+                false,
+            ) {
+                out = act(OA::ChallengeAi);
+            }
+            y += bh * 0.8 + u * 0.7;
+        }
         // MyChess plays the account.
         let label = "MyChess joue pour moi";
         let w = text_width(label, &gfx.fonts.regular, small) + u * 1.4;
@@ -713,8 +944,31 @@ impl App {
         ) {
             out = act(OA::ToggleEngine);
         }
+        if li && !bot {
+            let label = if o.bot_confirm.is_some_and(|t| get_time() - t < 6.0) {
+                "Confirmer : passer en BOT"
+            } else {
+                "Passer ce compte en BOT…"
+            };
+            let bw = text_width(label, &gfx.fonts.regular, small) + u * 1.6;
+            if button(
+                Rect::new(area.x + area.w - bw, y, bw, u * 1.8),
+                label,
+                &gfx.fonts.regular,
+                small,
+                false,
+            ) {
+                out = act(OA::UpgradeBot);
+            }
+        }
         y += u * 2.2;
-        let note = "Règle FICS : un programme ne doit jouer que sur un compte « ordinateur » (titre C), demandé aux administrateurs (help computers). Sur un compte normal, jouez vous-même.";
+        let note = if bot {
+            "Compte BOT : MyChess joue vos parties (Bot API). Un BOT ne cherche pas d'adversaire : il défie des joueurs ou accepte leurs défis. Pas de reprise de coup."
+        } else if li {
+            "Règle Lichess : un programme ne joue que sur un compte BOT. « Passer ce compte en BOT » est irréversible et réservé à un compte qui n'a jamais joué : créez un compte dédié. Sur votre compte, jouez vous-même."
+        } else {
+            "Règle FICS : un programme ne doit jouer que sur un compte « ordinateur » (titre C), demandé aux administrateurs (help computers). Sur un compte normal, jouez vous-même."
+        };
         for l in wrap(note, &gfx.fonts.regular, small * 0.92, area.w) {
             if y + small * 1.3 > area.y + area.h {
                 break;
@@ -736,12 +990,13 @@ impl App {
         let mut out = None;
         let small = (u * 0.8).round();
         let o = &mut self.online;
+        let li = o.is_lichess();
         let bh = u * 2.0;
         let bw = u * 5.4;
         let mut y = area.y;
         if button(
             Rect::new(area.x + area.w - bw, y, bw, bh),
-            if o.session.games_loading {
+            if o.lobby().games_loading {
                 "Chargement…"
             } else {
                 "Actualiser"
@@ -771,7 +1026,7 @@ impl App {
         }
         y += bh + u * 0.5;
         let games: Vec<_> = o
-            .session
+            .lobby()
             .games
             .iter()
             .filter(|g| !o.standard_only || g.kind != GameType::Variant)
@@ -781,7 +1036,7 @@ impl App {
         let bottom = area.y + area.h;
         if games.is_empty() {
             text(
-                if o.session.games_loading {
+                if o.lobby().games_loading {
                     "Chargement de la liste…"
                 } else {
                     "Aucune partie à afficher."
@@ -810,11 +1065,17 @@ impl App {
             if list_row(r, u) {
                 out = act(OA::Observe(g.id));
             }
-            let left = format!(
-                "{} {} – {} {}",
-                g.white, g.white_rating, g.black, g.black_rating
-            );
-            let right = if g.examined {
+            let left = if g.black.is_empty() {
+                format!("{} {}", g.white, g.white_rating)
+            } else {
+                format!(
+                    "{} {} – {} {}",
+                    g.white, g.white_rating, g.black, g.black_rating
+                )
+            };
+            let right = if li {
+                format!("{}{}", g.status, if g.rated { " · classée" } else { "" })
+            } else if g.examined {
                 "analyse".to_string()
             } else {
                 format!(
@@ -852,6 +1113,7 @@ impl App {
         let mut out = None;
         let small = (u * 0.8).round();
         let o = &mut self.online;
+        let li = o.is_lichess();
         let bh = u * 2.0;
         let mut y = area.y;
         let enter = o.who.draw(
@@ -875,6 +1137,9 @@ impl App {
             ("Journal", HistoryKind::Journal),
             ("Fiche", HistoryKind::Finger),
         ] {
+            if li && k == HistoryKind::Journal {
+                continue;
+            }
             let w = text_width(label, &gfx.fonts.regular, small) + u * 1.1;
             if chip(
                 flow.next(w),
@@ -889,7 +1154,7 @@ impl App {
         y = flow.bottom().max(y + bh) + u * 0.5;
         let bottom = area.y + area.h;
         if o.history_kind == HistoryKind::Finger {
-            let lines: Vec<(String, Color)> = match &o.session.finger {
+            let lines: Vec<(String, Color)> = match &o.lobby().finger {
                 Some((_, t)) => t.lines().map(|l| (l.to_string(), IVORY)).collect(),
                 None => vec![("Chargement…".to_string(), MUTED)],
             };
@@ -905,9 +1170,13 @@ impl App {
             o.log_scroll = scroll;
             return out;
         }
-        let Some((who, _, entries)) = o.session.history.clone() else {
+        let Some((who, _, entries)) = o.lobby().history.clone() else {
             text(
-                "Chargement…",
+                if o.lobby().history_loading || !li {
+                    "Chargement…"
+                } else {
+                    "Entrez un pseudo Lichess"
+                },
                 area.x,
                 y + small * 1.2,
                 &gfx.fonts.regular,
@@ -952,26 +1221,29 @@ impl App {
         // Most recent first.
         let order: Vec<usize> = (0..entries.len()).rev().collect();
         o.list_scroll = o.list_scroll.min(max_scroll);
-        let ex_w = u * 4.4;
+        let ex_w = if li { 0.0 } else { u * 4.4 };
         for &i in order.iter().skip(o.list_scroll).take(fit) {
             let e = &entries[i];
             let r = Rect::new(area.x, y, area.w - u * 0.4 - ex_w - u * 0.3, lh - u * 0.25);
             if list_row(r, u) {
                 out = act(OA::LoadGame(i));
             }
-            if button(
-                Rect::new(r.x + r.w + u * 0.3, r.y, ex_w, r.h),
-                "Examiner",
-                &gfx.fonts.regular,
-                small * 0.9,
-                false,
-            ) {
+            if !li
+                && button(
+                    Rect::new(r.x + r.w + u * 0.3, r.y, ex_w, r.h),
+                    "Examiner",
+                    &gfx.fonts.regular,
+                    small * 0.9,
+                    false,
+                )
+            {
                 out = act(OA::Examine(i));
             }
             let (res, rc) = match e.result.as_str() {
                 "+" => ("Gain", GREEN),
                 "-" => ("Perte", RED),
                 "=" => ("Nulle", MUTED),
+                "*" => ("Annulée", MUTED),
                 other => (other, IVORY),
             };
             text(
@@ -989,10 +1261,15 @@ impl App {
                 format!("{} {}", e.opponent, e.opp_rating)
             };
             let right = format!(
-                "{}+{} {}{}",
+                "{}{}+{} {}{}",
+                if li && !e.date.is_empty() {
+                    format!("{} · ", e.date)
+                } else {
+                    String::new()
+                },
                 e.base_min,
                 e.inc_secs,
-                e.kind.label(),
+                kind_label(e.kind, li),
                 match e.end_label() {
                     "" => String::new(),
                     l => format!(" · {l}"),
@@ -1024,13 +1301,18 @@ impl App {
         let mut out = None;
         let small = (u * 0.8).round();
         let o = &mut self.online;
-        o.session.unread_chat = 0;
+        let li = o.is_lichess();
+        o.lobby_mut().unread_chat = 0;
         let bh = u * 2.1;
         let input_y = area.y + area.h - bh;
         let to_w = area.w * 0.3;
         o.chat_to.draw(
             Rect::new(area.x, input_y, to_w, bh),
-            "à : pseudo, n° canal",
+            if li {
+                "à : pseudo (message)"
+            } else {
+                "à : pseudo, n° canal"
+            },
             &gfx.fonts.regular,
             small,
         );
@@ -1042,7 +1324,11 @@ impl App {
                 bh,
             ),
             if o.chat_to.text.trim().is_empty() {
-                "message à l'adversaire (say)"
+                if li {
+                    "message à l'adversaire (chat de la partie)"
+                } else {
+                    "message à l'adversaire (say)"
+                }
             } else {
                 "message"
             },
@@ -1055,7 +1341,7 @@ impl App {
         // Quick addressees: the opponent, the last people who wrote.
         let mut flow = Flow::new(area.x, input_y - u * 2.0, area.w, u * 1.6, u * 0.3);
         let mut targets: Vec<String> = Vec::new();
-        for m in o.session.chat.iter().rev() {
+        for m in o.lobby().chat.iter().rev() {
             if !m.reply_to.is_empty() && m.kind != "me" && !targets.contains(&m.reply_to) {
                 targets.push(m.reply_to.clone());
             }
@@ -1088,13 +1374,18 @@ impl App {
                 o.chat_to.text = t;
             }
         }
-        let lines: Vec<(String, Color)> = if o.session.chat.is_empty() {
+        let lines: Vec<(String, Color)> = if o.lobby().chat.is_empty() {
             vec![(
-                "Les messages reçus s'affichent ici : « tell » privés, canaux (+channel 53 dans la console), et ce que dit votre adversaire.".to_string(),
+                if li {
+                    "Le chat de vos parties Lichess s'affiche ici. Un pseudo dans « à » envoie un message privé (lu sur lichess.org)."
+                } else {
+                    "Les messages reçus s'affichent ici : « tell » privés, canaux (+channel 53 dans la console), et ce que dit votre adversaire."
+                }
+                .to_string(),
                 MUTED,
             )]
         } else {
-            o.session
+            o.lobby()
                 .chat
                 .iter()
                 .map(|m| {
@@ -1134,7 +1425,11 @@ impl App {
         let input_y = area.y + area.h - bh;
         let enter = o.console_input.draw(
             Rect::new(area.x, input_y, area.w, bh),
-            "commande FICS (help, who, finger, +channel 53, examine…)",
+            if o.is_lichess() {
+                "API Lichess : GET /api/user/pseudo · POST /api/… a=1&b=2"
+            } else {
+                "commande FICS (help, who, finger, +channel 53, examine…)"
+            },
             &gfx.fonts.regular,
             small,
         );
@@ -1142,7 +1437,7 @@ impl App {
             out = act(OA::SendCommand);
         }
         let lines: Vec<(String, Color)> = o
-            .session
+            .lobby()
             .console
             .iter()
             .map(|l| {

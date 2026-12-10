@@ -1,10 +1,28 @@
-//! Online play on FICS: the state kept by the app, and how the server's
-//! boards, offers and results drive the game on the board.
+//! Online play on FICS or Lichess: the state kept by the app, and how the
+//! server's boards, offers and results drive the game on the board. Both
+//! servers fill the same lobby (`fics::Lobby`) and send the same notices.
 
 use super::*;
 use crate::credentials;
-use crate::fics::{self, Login, Notice, Session, Style12};
+use crate::fics::{self, Lobby, Login, Notice, Session, Style12};
+use crate::lichess;
 use crate::ui::TextField;
+
+/// The server of the "En ligne" tab.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Server {
+    Fics,
+    Lichess,
+}
+
+impl Server {
+    pub fn name(self) -> &'static str {
+        match self {
+            Server::Fics => "FICS",
+            Server::Lichess => "Lichess",
+        }
+    }
+}
 
 /// Pages of the "En ligne" tab.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,7 +77,17 @@ pub enum Speed {
 /// Clicks in the "En ligne" tab and the game tab during an online game.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OnlineAction {
+    /// Chooses the server (while not connected).
+    SetServer(Server),
     Connect,
+    /// Lichess: login in the browser (OAuth).
+    LichessOAuth,
+    /// Lichess: opens the page that creates a personal token.
+    LichessTokenPage,
+    /// Lichess: a game against its AI.
+    ChallengeAi,
+    /// Lichess: turns the account into a BOT account (asks twice).
+    UpgradeBot,
     Guest,
     Cancel,
     Disconnect,
@@ -110,6 +138,8 @@ pub struct OnlineGame {
     pub result: Option<(Option<Side>, String)>,
     /// A game loaded from a history (not live).
     pub archived: bool,
+    /// The game comes from Lichess (else FICS).
+    pub lichess: bool,
 }
 
 impl OnlineGame {
@@ -131,7 +161,16 @@ impl OnlineGame {
 }
 
 pub struct Online {
+    pub server: Server,
     pub session: Session,
+    pub lichess: lichess::Session,
+    /// Lichess personal access token.
+    pub token: TextField,
+    pub lichess_remember: bool,
+    /// Level of the Lichess AI (1 to 8).
+    pub ai_level: u32,
+    /// "Compte BOT" was clicked once: when (a second click confirms).
+    pub bot_confirm: Option<f64>,
     pub user: TextField,
     pub password: TextField,
     pub remember: bool,
@@ -183,8 +222,24 @@ impl Online {
                 password.text = pw;
             }
         }
+        let mut token = TextField::masked(120);
+        if saved.lichess_remember {
+            if let Some(t) = credentials::lichess_token() {
+                token.text = t;
+            }
+        }
         Online {
+            server: if saved.server == "lichess" {
+                Server::Lichess
+            } else {
+                Server::Fics
+            },
             session: Session::new(),
+            lichess: lichess::Session::new(),
+            token,
+            lichess_remember: saved.lichess_remember,
+            ai_level: 3,
+            bot_confirm: None,
             user,
             password,
             remember: saved.remember,
@@ -219,13 +274,50 @@ impl Online {
         }
     }
 
+    /// What the tab shows of the server chosen.
+    pub fn lobby(&self) -> &Lobby {
+        match self.server {
+            Server::Fics => &self.session,
+            Server::Lichess => &self.lichess,
+        }
+    }
+
+    pub fn lobby_mut(&mut self) -> &mut Lobby {
+        match self.server {
+            Server::Fics => &mut self.session,
+            Server::Lichess => &mut self.lichess,
+        }
+    }
+
+    pub fn is_online(&self) -> bool {
+        self.lobby().state == fics::ConnState::Online
+    }
+
+    pub fn is_lichess(&self) -> bool {
+        self.server == Server::Lichess
+    }
+
+    /// What is remembered of the login (without secrets).
+    fn saved(&self) -> credentials::Saved {
+        credentials::Saved {
+            user: self.user.text.trim().to_string(),
+            remember: self.remember,
+            timeseal: self.timeseal,
+            server: match self.server {
+                Server::Fics => "fics".into(),
+                Server::Lichess => "lichess".into(),
+            },
+            lichess_remember: self.lichess_remember,
+        }
+    }
+
     /// Seeks that pass the filters, best rated first.
     pub fn filtered_seeks(&self) -> Vec<fics::Seek> {
         let mut v: Vec<fics::Seek> = self
-            .session
+            .lobby()
             .seeks
             .values()
-            .filter(|s| s.name != self.session.me)
+            .filter(|s| s.name != self.lobby().me)
             .filter(|s| !self.standard_only || s.kind != fics::GameType::Variant)
             .filter(|s| !self.hide_computers || !s.is_computer())
             .filter(|s| self.rated_filter.is_none_or(|r| r == s.rated))
@@ -249,7 +341,7 @@ impl Online {
 
     /// Offers waiting for an answer (to us), and ours.
     pub fn pending_offers(&self) -> Vec<fics::Offer> {
-        self.session.offers.clone()
+        self.lobby().offers.clone()
     }
 
     pub fn playing(&self) -> bool {
@@ -272,7 +364,15 @@ fn server() -> (String, u16) {
 impl App {
     /// Called every frame: reads the server and drives the online game.
     pub fn update_online(&mut self) {
-        let notices = self.online.session.poll();
+        let mut notices = self.online.session.poll();
+        notices.extend(self.online.lichess.poll());
+        if let Some(t) = self.online.lichess.new_token.take() {
+            // Logged in through the browser: keep the token if asked.
+            if self.online.lichess_remember && !credentials::set_lichess_token(&t) {
+                self.toast = Some(("Le jeton n'a pas pu être mémorisé".into(), get_time()));
+            }
+            self.online.token.text = t;
+        }
         for n in notices {
             self.online_notice(n);
         }
@@ -283,7 +383,19 @@ impl App {
         let now = get_time();
         match n {
             Notice::LoggedIn(me) => {
-                self.toast = Some((format!("Connecté à FICS : {me}"), now));
+                let server = self.online.server.name();
+                let mut msg = format!("Connecté à {server} : {me}");
+                if self.online.is_lichess() {
+                    if self.online.lichess.bot {
+                        // A BOT account: MyChess plays its games.
+                        self.online.engine = true;
+                        msg.push_str(" (compte BOT : MyChess joue)");
+                    } else {
+                        // Never an engine on a human account on Lichess.
+                        self.online.engine = false;
+                    }
+                }
+                self.toast = Some((msg, now));
                 if self.online.who.text.is_empty() {
                     self.online.who.text = me;
                 }
@@ -327,7 +439,7 @@ impl App {
                 self.online.premove = None;
                 self.online.engine_job = None;
                 // Offers about this game are over with it.
-                self.online.session.offers.retain(|o| o.kind == "match");
+                self.online.lobby_mut().offers.retain(|o| o.kind == "match");
                 if let Some(c) = self.clock.as_mut() {
                     c.stop(now);
                 }
@@ -336,7 +448,9 @@ impl App {
             }
             Notice::MoveList(ml) => self.online_move_list(ml),
             Notice::Info(msg) => {
-                if msg.starts_with("Illegal move") || msg.starts_with("It is not your move") {
+                if !self.online.is_lichess()
+                    && (msg.starts_with("Illegal move") || msg.starts_with("It is not your move"))
+                {
                     // Our move was refused: get the server's board back.
                     self.online.session.command("refresh");
                 }
@@ -351,7 +465,7 @@ impl App {
                     };
                     self.toast = Some((t, now));
                 } else {
-                    self.online.session.unread_chat = 0;
+                    self.online.lobby_mut().unread_chat = 0;
                 }
             }
             Notice::StoppedFollowing(n) => {
@@ -382,7 +496,7 @@ impl App {
 
     /// Our side in the game shown, from the names.
     fn online_side(&self, s: &Style12) -> Side {
-        let me = &self.online.session.me;
+        let me = &self.online.lobby().me;
         if s.relation == 1 {
             if s.white_to_move {
                 Side::White
@@ -413,7 +527,10 @@ impl App {
         if !s.playing() && current.is_some_and(|g| g.playing() && g.number != s.game) {
             return;
         }
-        let new = current.is_none_or(|g| g.number != s.game || g.archived || g.result.is_some())
+        let lichess = self.online.is_lichess();
+        let new = current.is_none_or(|g| {
+            g.number != s.game || g.archived || g.result.is_some() || g.lichess != lichess
+        })
             || self.mode != Mode::Online;
         if new {
             if self.mode == Mode::VsComputer || self.mode == Mode::TwoPlayers {
@@ -461,6 +578,7 @@ impl App {
                 inc_secs: s.inc_secs,
                 result: None,
                 archived: false,
+                lichess: self.online.is_lichess(),
             });
             if let Some((_, rated, kind, wr, br)) =
                 self.online.infos.iter().find(|i| i.0 == s.game).cloned()
@@ -475,7 +593,7 @@ impl App {
             self.info_tab = false;
             // Joined during the game: fetch the moves played so far.
             if !s.is_start() && !s.examining() {
-                self.online.session.fetch_game_moves(s.game);
+                self.online_fetch_game_moves(s.game);
             }
         } else {
             self.online_sync(&s);
@@ -624,7 +742,7 @@ impl App {
         self.result_dismissed = true;
         self.recorded = true;
         self.reset_selection();
-        let me = self.online.session.me.clone();
+        let me = self.online.lobby().me.clone();
         self.human = if ml.black.eq_ignore_ascii_case(&me) {
             Side::Black
         } else {
@@ -651,6 +769,7 @@ impl App {
                 },
             )),
             archived: true,
+            lichess: self.online.is_lichess(),
         });
         // Straight to the review (score out of 100, errors...).
         self.apply(Action::OpenReview);
@@ -661,7 +780,17 @@ impl App {
 
     /// Sends our move to the server (online games).
     pub fn online_send_move(&mut self, m: Move) {
-        self.online.session.command(&fics::move_command(m));
+        match self.online.server {
+            Server::Fics => self.online.session.command(&fics::move_command(m)),
+            Server::Lichess => self.online.lichess.send_move(m),
+        }
+    }
+
+    fn online_fetch_game_moves(&mut self, game: u32) {
+        match self.online.server {
+            Server::Fics => self.online.session.fetch_game_moves(game),
+            Server::Lichess => self.online.lichess.fetch_game_moves(game),
+        }
     }
 
     /// MyChess plays our moves when asked to.
@@ -754,9 +883,28 @@ impl App {
     }
 
     pub fn apply_online(&mut self, a: OnlineAction) {
+        if self.online.is_lichess() && self.apply_lichess(a) {
+            return;
+        }
         let now = get_time();
         let o = &mut self.online;
         match a {
+            OnlineAction::SetServer(sv) => {
+                if o.server != sv {
+                    o.session.disconnect();
+                    o.lichess.disconnect();
+                    o.server = sv;
+                    o.view = OnlineView::Seeks;
+                    o.list_scroll = 0;
+                    o.log_scroll = 0;
+                    credentials::save(&o.saved());
+                }
+            }
+            // Lichess only (handled above).
+            OnlineAction::LichessOAuth
+            | OnlineAction::LichessTokenPage
+            | OnlineAction::ChallengeAi
+            | OnlineAction::UpgradeBot => {}
             OnlineAction::Connect => {
                 let user = o.user.text.trim().to_string();
                 let password = o.password.text.clone();
@@ -765,12 +913,7 @@ impl App {
                         Some(("Entrez votre pseudo FICS (ou jouez en invité)".into(), now));
                     return;
                 }
-                let saved = credentials::Saved {
-                    user: user.clone(),
-                    remember: o.remember,
-                    timeseal: o.timeseal,
-                };
-                credentials::save(&saved);
+                credentials::save(&o.saved());
                 if o.remember && !password.is_empty() {
                     if !credentials::set_password(&user, &password) {
                         self.toast = Some(("Le mot de passe n'a pas pu être mémorisé".into(), now));
@@ -799,11 +942,7 @@ impl App {
                 o.session.connect(&host, port, o.timeseal, login);
             }
             OnlineAction::Guest => {
-                credentials::save(&credentials::Saved {
-                    user: o.user.text.trim().to_string(),
-                    remember: o.remember,
-                    timeseal: o.timeseal,
-                });
+                credentials::save(&o.saved());
                 let (host, port) = server();
                 o.session.connect(&host, port, o.timeseal, Login::Guest);
             }
@@ -819,13 +958,13 @@ impl App {
                     OnlineView::Games if o.session.games.is_empty() => o.session.refresh_games(),
                     OnlineView::History if o.session.history.is_none() => {
                         let who = if o.who.text.trim().is_empty() {
-                            o.session.me.clone()
+                            o.lobby().me.clone()
                         } else {
                             o.who.text.trim().to_string()
                         };
                         o.session.load_history(&who, false);
                     }
-                    OnlineView::Chat => o.session.unread_chat = 0,
+                    OnlineView::Chat => o.lobby_mut().unread_chat = 0,
                     _ => {}
                 }
             }
@@ -906,7 +1045,7 @@ impl App {
                 o.history_kind = kind;
                 o.list_scroll = 0;
                 let who = if o.who.text.trim().is_empty() {
-                    o.session.me.clone()
+                    o.lobby().me.clone()
                 } else {
                     o.who.text.trim().to_string()
                 };
@@ -973,6 +1112,207 @@ impl App {
         }
     }
 
+    /// The actions of the "En ligne" tab on Lichess. Returns false for those
+    /// that do not depend on the server.
+    fn apply_lichess(&mut self, a: OnlineAction) -> bool {
+        let now = get_time();
+        let o = &mut self.online;
+        let color = |c: Option<Side>| c.map(|c| c == Side::White);
+        match a {
+            OnlineAction::SetServer(_) | OnlineAction::ShowGame => return false,
+            OnlineAction::Connect => {
+                let token = o.token.text.trim().to_string();
+                if token.is_empty() {
+                    self.toast = Some((
+                        "Collez un jeton Lichess, ou « Connexion par le navigateur »".into(),
+                        now,
+                    ));
+                    return true;
+                }
+                if o.lichess_remember {
+                    if !credentials::set_lichess_token(&token) {
+                        self.toast = Some(("Le jeton n'a pas pu être mémorisé".into(), now));
+                    }
+                } else {
+                    credentials::forget_lichess_token();
+                }
+                credentials::save(&o.saved());
+                o.token.focus(false);
+                o.lichess.connect(Some(token));
+            }
+            OnlineAction::Guest => {
+                credentials::save(&o.saved());
+                o.lichess.connect(None);
+            }
+            OnlineAction::LichessOAuth => {
+                credentials::save(&o.saved());
+                match o.lichess.start_oauth() {
+                    Ok(url) => {
+                        if !lichess::open_url(&url) {
+                            miniquad::window::clipboard_set(&url);
+                            self.toast = Some((
+                                "Ouvrez le lien copié dans le presse-papiers avec votre navigateur".into(),
+                                now,
+                            ));
+                        }
+                    }
+                    Err(e) => self.toast = Some((e, now)),
+                }
+            }
+            OnlineAction::LichessTokenPage => {
+                let url = lichess::token_page();
+                if !lichess::open_url(&url) {
+                    miniquad::window::clipboard_set(&url);
+                    self.toast = Some(("Lien copié dans le presse-papiers".into(), now));
+                }
+            }
+            OnlineAction::Cancel => {
+                o.lichess.cancel_oauth();
+                o.lichess.disconnect();
+            }
+            OnlineAction::Disconnect => {
+                o.lichess.disconnect();
+                o.engine_job = None;
+            }
+            OnlineAction::View(v) => {
+                o.view = v;
+                o.list_scroll = 0;
+                o.log_scroll = 0;
+                match v {
+                    OnlineView::Games if o.lichess.games.is_empty() => o.lichess.refresh_games(),
+                    OnlineView::History if o.lichess.history.is_none() => {
+                        if o.history_kind == HistoryKind::Journal {
+                            o.history_kind = HistoryKind::History;
+                        }
+                        let who = if o.who.text.trim().is_empty() {
+                            o.lichess.me.clone()
+                        } else {
+                            o.who.text.trim().to_string()
+                        };
+                        if !who.is_empty() {
+                            o.lichess.load_history(&who);
+                        }
+                    }
+                    OnlineView::Chat => o.lichess.unread_chat = 0,
+                    _ => {}
+                }
+            }
+            OnlineAction::AcceptSeek(id) | OnlineAction::AcceptOffer(id) => {
+                o.lichess.accept_offer(id)
+            }
+            OnlineAction::DeclineOffer(id) => o.lichess.decline_offer(id),
+            OnlineAction::WithdrawOffer(id) => o.lichess.withdraw_offer(id),
+            OnlineAction::Seek => {
+                let (b, i, r, c) = (o.seek_base, o.seek_inc, o.seek_rated, color(o.seek_color));
+                let range = (o.seek_min, o.seek_max);
+                o.lichess.seek(b, i, r, c, range);
+                o.view = OnlineView::Seeks;
+            }
+            OnlineAction::Unseek => o.lichess.unseek(),
+            OnlineAction::Challenge => {
+                let who = o.challenge.text.trim().to_string();
+                if who.is_empty() {
+                    self.toast = Some(("Entrez le pseudo du joueur à défier".into(), now));
+                    return true;
+                }
+                let (b, i, r, c) = (o.seek_base, o.seek_inc, o.seek_rated, color(o.seek_color));
+                o.lichess.challenge(&who, b, i, r, c);
+            }
+            OnlineAction::ChallengeAi => {
+                let (l, b, i, c) = (o.ai_level, o.seek_base, o.seek_inc, color(o.seek_color));
+                o.lichess.challenge_ai(l, b, i, c);
+            }
+            OnlineAction::UpgradeBot => {
+                if o.bot_confirm.is_some_and(|t| now - t < 6.0) {
+                    o.bot_confirm = None;
+                    o.lichess.upgrade_bot();
+                } else {
+                    o.bot_confirm = Some(now);
+                    self.toast = Some((
+                        "Irréversible : le compte devient un BOT (pour un compte qui n'a jamais joué). Cliquez à nouveau pour confirmer.".into(),
+                        now,
+                    ));
+                }
+            }
+            OnlineAction::Draw => o.lichess.draw(),
+            OnlineAction::Abort => o.lichess.abort(),
+            OnlineAction::Takeback => o.lichess.takeback(),
+            OnlineAction::Resign => o.lichess.resign(),
+            OnlineAction::Rematch => o.lichess.rematch(),
+            OnlineAction::Observe(n) => o.lichess.observe(n),
+            OnlineAction::ObservePlayer => {
+                let who = o.who.text.trim().to_string();
+                if !who.is_empty() {
+                    o.lichess.observe_player(&who);
+                }
+            }
+            OnlineAction::Unobserve => o.lichess.unobserve(),
+            OnlineAction::RefreshGames => o.lichess.refresh_games(),
+            OnlineAction::LoadHistory(kind) => {
+                // No journal on Lichess.
+                let kind = if kind == HistoryKind::Journal {
+                    HistoryKind::History
+                } else {
+                    kind
+                };
+                o.history_kind = kind;
+                o.list_scroll = 0;
+                o.log_scroll = 0;
+                let who = if o.who.text.trim().is_empty() {
+                    o.lichess.me.clone()
+                } else {
+                    o.who.text.trim().to_string()
+                };
+                match kind {
+                    HistoryKind::Finger => o.lichess.load_finger(&who),
+                    _ => o.lichess.load_history(&who),
+                }
+            }
+            OnlineAction::LoadGame(i) | OnlineAction::Examine(i) => {
+                if self.online_busy() {
+                    self.toast = Some(("Terminez d'abord votre partie en cours".into(), now));
+                    return true;
+                }
+                let o = &mut self.online;
+                o.awaiting_moves = true;
+                o.lichess.load_game(i);
+            }
+            OnlineAction::ToggleEngine => {
+                if o.engine {
+                    o.engine = false;
+                } else if o.lichess.bot {
+                    o.engine = true;
+                    o.premove = None;
+                } else {
+                    self.toast = Some((
+                        "Interdit sur Lichess : un programme ne joue que sur un compte BOT (Bot API). Créez un compte dédié et passez-le en BOT dans « Créer ».".into(),
+                        now,
+                    ));
+                }
+            }
+            OnlineAction::SendChat => {
+                let text = o.chat_input.text.trim().to_string();
+                if text.is_empty() {
+                    return true;
+                }
+                let to = o.chat_to.text.trim().to_string();
+                o.lichess.tell(&to, &text);
+                o.chat_input.text.clear();
+                o.log_scroll = 0;
+            }
+            OnlineAction::SendCommand => {
+                let cmd = o.console_input.text.trim().to_string();
+                if cmd.is_empty() {
+                    return true;
+                }
+                o.lichess.console(&cmd);
+                o.console_input.text.clear();
+                o.log_scroll = 0;
+            }
+        }
+        true
+    }
+
     /// Names, ratings and color of a side in the online game.
     pub fn online_player(&self, side: Side) -> (String, String) {
         let Some(g) = &self.online.game else {
@@ -997,7 +1337,7 @@ impl App {
                 sub.push_str(" · MyChess joue");
             }
         }
-        let shown = if name.eq_ignore_ascii_case(&self.online.session.me) && g.playing() {
+        let shown = if name.eq_ignore_ascii_case(&self.online.lobby().me) && g.playing() {
             format!("{name} (vous)")
         } else {
             name.clone()
@@ -1008,20 +1348,25 @@ impl App {
     /// "FICS · classée blitz 5+0 · partie 123".
     pub fn online_title(&self) -> String {
         let Some(g) = &self.online.game else {
-            return "FICS".to_string();
+            return self.online.server.name().to_string();
         };
-        let mut parts = vec!["FICS".to_string()];
+        let mut parts = vec![if g.lichess { "Lichess" } else { "FICS" }.to_string()];
         if !g.kind.is_empty() {
             parts.push(format!(
                 "{} {}",
                 if g.rated { "classée" } else { "amicale" },
-                fics::GameType::from_name(&g.kind).label()
+                if g.lichess {
+                    // Lichess sends the speed, already in French.
+                    g.kind.as_str()
+                } else {
+                    fics::GameType::from_name(&g.kind).label()
+                }
             ));
         }
         if g.base_min > 0 || g.inc_secs > 0 {
             parts.push(format!("{}+{}", g.base_min, g.inc_secs));
         }
-        if g.number > 0 {
+        if g.number > 0 && !g.lichess {
             parts.push(format!("partie {}", g.number));
         }
         parts.join(" · ")

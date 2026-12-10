@@ -598,7 +598,7 @@ impl Seek {
     }
 
     pub fn is_computer(&self) -> bool {
-        self.titles.split(' ').any(|t| t == "C")
+        self.titles.split(' ').any(|t| t == "C" || t == "BOT")
     }
 }
 
@@ -655,6 +655,8 @@ impl Offer {
             "switch" => "échanger les couleurs".to_string(),
             "simul" => "rejoindre une simultanée".to_string(),
             "partner" => "devenir partenaires (bughouse)".to_string(),
+            "seek" => return format!("Recherche d'un adversaire : {}", self.params.trim()),
+            "claim" => return format!("{} a quitté la partie : réclamer la victoire ?", self.who),
             other => other.to_string(),
         };
         if self.from_me {
@@ -1147,17 +1149,14 @@ pub enum Notice {
 const CONSOLE_MAX: usize = 600;
 const CHAT_MAX: usize = 300;
 
-pub struct Session {
-    conn: Option<Connection>,
+/// What the "En ligne" tab shows of a server (FICS or Lichess): the same
+/// lists for both, so the interface does not depend on the server.
+#[derive(Default)]
+pub struct Lobby {
     pub state: ConnState,
-    login: Option<Login>,
     /// Our handle (e.g. "GuestXYZW"), once logged in.
     pub me: String,
     pub guest: bool,
-    buf: String,
-    block_mode: bool,
-    next_id: u32,
-    requests: HashMap<u32, Request>,
     pub seeks: BTreeMap<u32, Seek>,
     pub offers: Vec<Offer>,
     pub games: Vec<GameEntry>,
@@ -1169,9 +1168,54 @@ pub struct Session {
     pub console: VecDeque<String>,
     pub chat: VecDeque<ChatMsg>,
     pub unread_chat: usize,
+}
+
+impl Default for ConnState {
+    fn default() -> Self {
+        ConnState::Disconnected
+    }
+}
+
+impl Lobby {
+    pub fn log(&mut self, line: String) {
+        self.console.push_back(line);
+        while self.console.len() > CONSOLE_MAX {
+            self.console.pop_front();
+        }
+    }
+
+    pub fn push_chat(&mut self, m: ChatMsg) {
+        self.chat.push_back(m);
+        while self.chat.len() > CHAT_MAX {
+            self.chat.pop_front();
+        }
+    }
+}
+
+pub struct Session {
+    lobby: Lobby,
+    conn: Option<Connection>,
+    login: Option<Login>,
+    buf: String,
+    block_mode: bool,
+    next_id: u32,
+    requests: HashMap<u32, Request>,
     /// Lines sent before the session was ready.
     queued: Vec<(String, Request)>,
     notices: Vec<Notice>,
+}
+
+impl std::ops::Deref for Session {
+    type Target = Lobby;
+    fn deref(&self) -> &Lobby {
+        &self.lobby
+    }
+}
+
+impl std::ops::DerefMut for Session {
+    fn deref_mut(&mut self) -> &mut Lobby {
+        &mut self.lobby
+    }
 }
 
 impl Default for Session {
@@ -1183,25 +1227,13 @@ impl Default for Session {
 impl Session {
     pub fn new() -> Session {
         Session {
+            lobby: Lobby::default(),
             conn: None,
-            state: ConnState::Disconnected,
             login: None,
-            me: String::new(),
-            guest: false,
             buf: String::new(),
             block_mode: false,
             next_id: 1,
             requests: HashMap::new(),
-            seeks: BTreeMap::new(),
-            offers: Vec::new(),
-            games: Vec::new(),
-            games_loading: false,
-            history: None,
-            history_loading: false,
-            finger: None,
-            console: VecDeque::new(),
-            chat: VecDeque::new(),
-            unread_chat: 0,
             queued: Vec::new(),
             notices: Vec::new(),
         }
@@ -1209,11 +1241,10 @@ impl Session {
 
     pub fn connect(&mut self, host: &str, port: u16, timeseal: bool, login: Login) {
         self.disconnect();
-        *self = Session {
-            console: std::mem::take(&mut self.console),
-            chat: std::mem::take(&mut self.chat),
-            ..Session::new()
-        };
+        let (console, chat) = (std::mem::take(&mut self.console), std::mem::take(&mut self.chat));
+        *self = Session::new();
+        self.console = console;
+        self.chat = chat;
         self.state = ConnState::Connecting;
         self.login = Some(login);
         self.log(format!(
@@ -1239,10 +1270,6 @@ impl Session {
         self.block_mode = false;
     }
 
-    pub fn is_online(&self) -> bool {
-        self.state == ConnState::Online
-    }
-
     /// Reads what arrived and returns what the app must act on.
     pub fn poll(&mut self) -> Vec<Notice> {
         let mut texts = Vec::new();
@@ -1251,7 +1278,7 @@ impl Session {
             loop {
                 match c.events.try_recv() {
                     Ok(NetEvent::Connected) => {
-                        self.state = ConnState::LoggingIn;
+                        self.lobby.state = ConnState::LoggingIn;
                     }
                     Ok(NetEvent::Text(t)) => texts.push(t),
                     Ok(NetEvent::Closed(why)) => {
@@ -1281,13 +1308,6 @@ impl Session {
             self.notices.push(Notice::Closed(why));
         }
         std::mem::take(&mut self.notices)
-    }
-
-    fn log(&mut self, line: String) {
-        self.console.push_back(line);
-        while self.console.len() > CONSOLE_MAX {
-            self.console.pop_front();
-        }
     }
 
     fn write_raw(&mut self, line: &str) {
@@ -1652,9 +1672,10 @@ impl Session {
             _ => format!("tell {to} {text}"),
         };
         self.send(&cmd, Request::Plain);
+        let me = self.me.clone();
         self.chat.push_back(ChatMsg {
             kind: "me".into(),
-            from: self.me.clone(),
+            from: me,
             text: text.to_string(),
             reply_to: to.to_string(),
         });
