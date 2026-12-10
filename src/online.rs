@@ -111,6 +111,9 @@ pub enum OnlineAction {
     LoadHistory(HistoryKind),
     /// Loads a game of the history shown (index) for review.
     LoadGame(usize),
+    /// Loads a game of the history shown (index), keeps it in "Parties" and
+    /// analyses it.
+    AnalyseGame(usize),
     /// Examines a game of the history on the server (index).
     Examine(usize),
     ToggleEngine,
@@ -1060,7 +1063,7 @@ impl App {
                     HistoryKind::Finger => o.session.load_finger(&who),
                 }
             }
-            OnlineAction::LoadGame(i) | OnlineAction::Examine(i) => {
+            OnlineAction::LoadGame(i) | OnlineAction::Examine(i) | OnlineAction::AnalyseGame(i) => {
                 let Some((who, _, entries)) = &o.session.history else {
                     return;
                 };
@@ -1068,6 +1071,8 @@ impl App {
                     return;
                 };
                 let (who, slot) = (who.clone(), e.slot.clone());
+                self.analyse_when_loaded = matches!(a, OnlineAction::AnalyseGame(_));
+                self.loaded_history_date = Some(e.date.clone());
                 if self.online_busy() {
                     self.toast = Some(("Terminez d'abord votre partie en cours".into(), now));
                     return;
@@ -1274,7 +1279,14 @@ impl App {
                     _ => o.lichess.load_history(&who),
                 }
             }
-            OnlineAction::LoadGame(i) | OnlineAction::Examine(i) => {
+            OnlineAction::LoadGame(i) | OnlineAction::Examine(i) | OnlineAction::AnalyseGame(i) => {
+                self.analyse_when_loaded = matches!(a, OnlineAction::AnalyseGame(_));
+                self.loaded_history_date = o
+                    .lobby()
+                    .history
+                    .as_ref()
+                    .and_then(|(_, _, h)| h.get(i))
+                    .map(|e| e.date.clone());
                 if self.online_busy() {
                     self.toast = Some(("Terminez d'abord votre partie en cours".into(), now));
                     return true;

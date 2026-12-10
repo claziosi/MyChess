@@ -14,11 +14,11 @@ fn pref_path() -> Option<std::path::PathBuf> {
 }
 
 /// A value from a fixed list, by its name in the file.
-fn pick<T: Copy>(v: &str, all: &[(&str, T)]) -> Option<T> {
+pub(crate) fn pick<T: Copy>(v: &str, all: &[(&str, T)]) -> Option<T> {
     all.iter().find(|(n, _)| *n == v).map(|(_, t)| *t)
 }
 
-fn name_of<T: Copy + PartialEq>(t: T, all: &[(&'static str, T)]) -> &'static str {
+pub(crate) fn name_of<T: Copy + PartialEq>(t: T, all: &[(&'static str, T)]) -> &'static str {
     all.iter().find(|(_, x)| *x == t).map_or("", |(n, _)| n)
 }
 
@@ -36,11 +36,11 @@ const SPEEDS: [(&str, Speed); 4] = [
     ("blitz", Speed::Blitz),
     ("standard", Speed::Standard),
 ];
-const ANALYSERS: [(&str, Analyser); 2] = [
+pub(crate) const ANALYSERS: [(&str, Analyser); 2] = [
     ("mychess", Analyser::MyChess),
     ("stockfish", Analyser::Stockfish),
 ];
-const DEPTHS: [(&str, Depth); 3] = [
+pub(crate) const DEPTHS: [(&str, Depth); 3] = [
     ("rapide", Depth::Quick),
     ("normale", Depth::Normal),
     ("approfondie", Depth::Deep),

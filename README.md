@@ -23,7 +23,13 @@ Android, iOS, Windows, macOS (et Linux).
   (stockage privé de l'app sur Android et iOS), avec son type dans le tag
   `MyChessMode` : contre l'ordinateur, deux joueurs, en ligne sur FICS ou sur
   Lichess. L'onglet Parties les liste (filtre par type, gain / perte / nulle) et
-  rouvre n'importe laquelle pour la rejouer ou l'analyser.
+  rouvre n'importe laquelle pour la rejouer ou l'analyser L'analyse d'une partie
+  (notes /100, classement des coups, moteur) est gardée à côté d'elle
+  (`.analyse`) : elle réapparaît sans relancer le moteur, et la liste affiche
+  la note de précision de chaque joueur. Une partie pas encore analysée
+  s'analyse depuis la liste (bouton « Analyser », en arrière-plan, plusieurs à
+  la fois), et « Analyser » dans l'historique FICS ou Lichess range la partie
+  dans Parties avec son analyse.
 - **Préférences conservées** entre deux lancements dans
   `Documents/MyChess/reglages.txt` : pièces, échiquier, résolution, adversaire,
   cadence, série, couleur, threads, NNUE, filtres et offres en ligne, moteur et

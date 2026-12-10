@@ -1255,9 +1255,25 @@ impl App {
         let order: Vec<usize> = (0..entries.len()).rev().collect();
         o.list_scroll = o.list_scroll.min(max_scroll);
         let ex_w = if li { 0.0 } else { u * 4.4 };
+        // "Analyser": keeps the game in "Parties" with its analysis.
+        let an_w = u * 4.4;
         for &i in order.iter().skip(o.list_scroll).take(fit) {
             let e = &entries[i];
-            let r = Rect::new(area.x, y, area.w - u * 0.4 - ex_w - u * 0.3, lh - u * 0.25);
+            let r = Rect::new(
+                area.x,
+                y,
+                area.w - u * 0.4 - ex_w - an_w - u * 0.6,
+                lh - u * 0.25,
+            );
+            if button(
+                Rect::new(area.x + area.w - u * 0.4 - an_w, r.y, an_w, r.h),
+                "Analyser",
+                &gfx.fonts.regular,
+                small * 0.9,
+                false,
+            ) {
+                out = act(OA::AnalyseGame(i));
+            }
             if list_row(r, u) {
                 out = act(OA::LoadGame(i));
             }

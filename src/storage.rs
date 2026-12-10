@@ -85,6 +85,8 @@ pub struct SavedGame {
     pub time_control: String,
     /// Full moves played.
     pub moves: usize,
+    /// Scores out of 100 (White, Black) when the game was analysed.
+    pub analysis: Option<(u32, u32)>,
 }
 
 /// The tags of a PGN game.
@@ -164,7 +166,7 @@ pub fn game_from_pgn(pgn: &str) -> Game {
     game
 }
 
-fn summary(path: &Path, text: &str) -> SavedGame {
+pub fn summary(path: &Path, text: &str) -> SavedGame {
     let t = tags(text);
     SavedGame {
         path: path.to_path_buf(),
@@ -176,7 +178,20 @@ fn summary(path: &Path, text: &str) -> SavedGame {
         termination: tag(&t, "Termination").to_string(),
         time_control: tag(&t, "TimeControl").to_string(),
         moves: san_tokens(text).len().div_ceil(2),
+        analysis: analysis_scores(path),
     }
+}
+
+/// The scores of a game's analysis, read from the head of its file.
+fn analysis_scores(game: &Path) -> Option<(u32, u32)> {
+    let text = std::fs::read_to_string(analysis_path(game)).ok()?;
+    let get = |k: &str| {
+        text.lines()
+            .take(8)
+            .find_map(|l| l.strip_prefix(k))
+            .and_then(|v| v.parse().ok())
+    };
+    Some((get("score_blancs=")?, get("score_noirs=")?))
 }
 
 /// The saved games, newest first.
@@ -240,6 +255,80 @@ pub fn write_game(path: &Path, pgn: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// The analysis of a game, kept next to it ("<game>.analyse"), so it is
+/// shown again without searching anew. The positions' evaluations are kept
+/// (the review is rebuilt from them), not the review itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SavedAnalysis {
+    /// "Stockfish · normale".
+    pub label: String,
+    /// Names of the analyser and depth (as in the preferences).
+    pub analyser: String,
+    pub depth: String,
+    /// The moves analysed (UCI): the analysis only fits this game.
+    pub moves: Vec<String>,
+    /// Scores out of 100 of White and Black.
+    pub scores: (u32, u32),
+    /// One per position: "cp:35" or "mat:-2", best move and main line (UCI).
+    pub evals: Vec<(String, String, Vec<String>)>,
+}
+
+/// File of a game's analysis.
+pub fn analysis_path(game: &Path) -> PathBuf {
+    game.with_extension("analyse")
+}
+
+pub fn write_analysis(game: &Path, a: &SavedAnalysis) -> std::io::Result<()> {
+    let mut s = String::from("# Analyse MyChess (écrite par l'application)\n");
+    s.push_str(&format!("moteur={}\n", a.label));
+    s.push_str(&format!("analyseur={}\n", a.analyser));
+    s.push_str(&format!("profondeur={}\n", a.depth));
+    s.push_str(&format!(
+        "score_blancs={}\nscore_noirs={}\n",
+        a.scores.0, a.scores.1
+    ));
+    s.push_str(&format!("coups={}\n", a.moves.join(" ")));
+    for (eval, best, pv) in &a.evals {
+        s.push_str(&format!("position={eval}|{best}|{}\n", pv.join(" ")));
+    }
+    let path = analysis_path(game);
+    let tmp = path.with_extension("analyse.tmp");
+    std::fs::write(&tmp, s)?;
+    std::fs::rename(&tmp, &path)
+}
+
+pub fn read_analysis(game: &Path) -> Option<SavedAnalysis> {
+    let text = std::fs::read_to_string(analysis_path(game)).ok()?;
+    let mut a = SavedAnalysis::default();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        match k {
+            "moteur" => a.label = v.to_string(),
+            "analyseur" => a.analyser = v.to_string(),
+            "profondeur" => a.depth = v.to_string(),
+            "score_blancs" => a.scores.0 = v.parse().unwrap_or(0),
+            "score_noirs" => a.scores.1 = v.parse().unwrap_or(0),
+            "coups" => a.moves = v.split_whitespace().map(String::from).collect(),
+            "position" => {
+                let mut parts = v.splitn(3, '|');
+                let eval = parts.next().unwrap_or("").to_string();
+                let best = parts.next().unwrap_or("").to_string();
+                let pv = parts
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .map(String::from)
+                    .collect();
+                a.evals.push((eval, best, pv));
+            }
+            _ => {}
+        }
+    }
+    (a.evals.len() == a.moves.len() + 1).then_some(a)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +355,32 @@ mod tests {
         assert_eq!(s.white, "Ana");
         assert_eq!(s.moves, 4);
         assert_eq!(s.result, "*");
+    }
+
+    #[test]
+    fn analysis_round_trip() {
+        let d = std::env::temp_dir().join(format!("mychess-an-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let game = d.join("g.pgn");
+        let a = SavedAnalysis {
+            label: "Stockfish · normale".into(),
+            analyser: "stockfish".into(),
+            depth: "normale".into(),
+            moves: vec!["e2e4".into()],
+            scores: (91, 64),
+            evals: vec![
+                (
+                    "cp:30".into(),
+                    "e2e4".into(),
+                    vec!["e2e4".into(), "e7e5".into()],
+                ),
+                ("mat:-2".into(), String::new(), vec![]),
+            ],
+        };
+        write_analysis(&game, &a).unwrap();
+        assert_eq!(read_analysis(&game), Some(a));
+        assert_eq!(analysis_scores(&game), Some((91, 64)));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
