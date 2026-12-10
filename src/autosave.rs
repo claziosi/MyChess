@@ -1,0 +1,171 @@
+//! Every game played is saved as it goes (one PGN file per game, see
+//! `storage.rs`), and the saved games can be opened again from the
+//! "Parties" tab.
+
+use super::*;
+use crate::storage::{self, GameKind, SavedGame};
+
+impl App {
+    /// The server of the online game on the board.
+    pub fn online_kind(&self) -> GameKind {
+        GameKind::Fics
+    }
+
+    /// How the game on the board is played, and its online number; `None`
+    /// when it isn't ours to save (observed, loaded or opened game).
+    fn autosave_kind(&self) -> Option<(GameKind, Option<u32>)> {
+        match self.mode {
+            Mode::VsComputer => Some((GameKind::Computer, None)),
+            Mode::TwoPlayers => Some((GameKind::TwoPlayers, None)),
+            Mode::Online => {
+                let g = self.online.game.as_ref()?;
+                let ours = (g.relation == 1 || g.relation == -1) && !g.archived;
+                ours.then_some((self.online_kind(), Some(g.number)))
+            }
+            Mode::Saved => None,
+        }
+    }
+
+    /// Writes the game on the board to its file when it changed (a move,
+    /// the end of the game). Called every frame.
+    pub fn autosave_tick(&mut self) {
+        let Some((kind, number)) = self.autosave_kind() else {
+            return;
+        };
+        let same = self.autosave.as_ref().is_some_and(|a| {
+            a.serial == self.game_serial && a.online_game == number && a.kind == kind
+        });
+        if !same {
+            if self.game.ply_count() == 0 {
+                return; // nothing played yet: no file
+            }
+            let (white, black) = {
+                let t = storage::tags(&self.game_pgn());
+                let get = |n: &str| {
+                    t.iter()
+                        .find(|(k, _)| k == n)
+                        .map_or(String::new(), |(_, v)| v.clone())
+                };
+                (get("White"), get("Black"))
+            };
+            let Some(path) = storage::new_game_path(kind, &white, &black) else {
+                return;
+            };
+            let (date, _) = series::now_stamps();
+            let time = utc_time();
+            self.autosave = Some(AutoSave {
+                path,
+                serial: self.game_serial,
+                online_game: number,
+                kind,
+                date,
+                time,
+                written: String::new(),
+            });
+        }
+        let a = self.autosave.as_ref().unwrap();
+        let mut extra = vec![
+            ("Date", a.date.clone()),
+            ("UTCTime", a.time.clone()),
+            ("MyChessMode", kind.tag().to_string()),
+        ];
+        if kind == GameKind::Lichess {
+            extra.push(("Site", "lichess.org".to_string()));
+        }
+        if kind != GameKind::Computer {
+            extra.push(("Round", "-".to_string()));
+        }
+        let pgn = self.game_pgn_with(&extra);
+        if pgn == a.written {
+            return;
+        }
+        let path = a.path.clone();
+        if number.is_some() && (self.game.ply_count() == 0 || pgn.contains("[SetUp ")) {
+            // Online, the board can lose its moves for a moment (a position
+            // from the server before the move list): keep the file as it is.
+            return;
+        }
+        if self.game.ply_count() == 0 {
+            // Every move was taken back: no game to keep.
+            let _ = std::fs::remove_file(&path);
+        } else if storage::write_game(&path, &pgn).is_err() {
+            // Tried once per change only.
+            self.toast = Some((
+                "Impossible d'enregistrer la partie dans le dossier de MyChess".into(),
+                get_time(),
+            ));
+        }
+        if let Some(a) = self.autosave.as_mut() {
+            a.written = pgn;
+        }
+        self.saved_games = None;
+    }
+
+    /// The saved games the "Parties" tab shows (with its filter).
+    pub fn shown_saved_games(&mut self) -> Vec<SavedGame> {
+        let all = self.saved_games.get_or_insert_with(storage::list_games);
+        all.iter()
+            .filter(|g| self.games_filter.is_none() || g.kind == self.games_filter)
+            .cloned()
+            .collect()
+    }
+
+    /// Puts a saved game on the board, to replay or analyse it.
+    pub fn open_saved(&mut self, index: usize) {
+        let Some(info) = self.shown_saved_games().get(index).cloned() else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(&info.path) else {
+            self.toast = Some(("Impossible de lire cette partie".into(), get_time()));
+            self.saved_games = None;
+            return;
+        };
+        let game = storage::game_from_pgn(&text);
+        let tags = storage::tags(&text);
+        let termination = tags
+            .iter()
+            .find(|(k, _)| k == "Termination")
+            .map_or(String::new(), |(_, v)| v.clone());
+        let result = match info.result.as_str() {
+            "1-0" => Some((Some(Side::White), termination)),
+            "0-1" => Some((Some(Side::Black), termination)),
+            "1/2-1/2" => Some((None, termination)),
+            _ => None,
+        };
+        // Our side at the bottom: "Joueur" against the computer, our handle
+        // online.
+        let me = |name: &str| {
+            name == "Joueur"
+                || (!self.online.user.text.is_empty()
+                    && name.eq_ignore_ascii_case(&self.online.user.text))
+        };
+        let human = if me(&info.black) && !me(&info.white) {
+            Side::Black
+        } else {
+            Side::White
+        };
+        self.new_game();
+        self.mode = Mode::Saved;
+        self.autoplay = false;
+        self.human = human;
+        self.flipped = human == Side::Black;
+        self.tc = None;
+        self.clock = None;
+        self.recorded = true; // not part of a series
+        self.game = game;
+        self.opened = Some(OpenedGame { info, result });
+        // Shown from the start, ready to be replayed.
+        self.set_view(0);
+        self.result_dismissed = true;
+        self.tab = Tab::Game;
+    }
+}
+
+/// "HH:MM:SS" (UTC), for the PGN tag UTCTime.
+fn utc_time() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let t = secs % 86_400;
+    format!("{:02}:{:02}:{:02}", t / 3600, (t / 60) % 60, t % 60)
+}

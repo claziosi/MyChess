@@ -7,6 +7,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assets;
+mod autosave;
 mod clock;
 mod credentials;
 mod external;
@@ -16,8 +17,10 @@ mod online;
 mod online_ui;
 mod opponents;
 mod panel;
+mod prefs;
 mod review_ui;
 mod series;
+mod storage;
 mod training;
 mod ui;
 mod wood;
@@ -54,6 +57,9 @@ enum Mode {
     TwoPlayers,
     /// A game played, observed or loaded from FICS.
     Online,
+    /// A game opened from the saved ones ("Parties" tab), to replay or
+    /// analyse it.
+    Saved,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,6 +104,12 @@ enum Action {
     ResignAndReview,
     /// Online play (FICS).
     Online(online::OnlineAction),
+    /// "Parties" tab: opens a saved game (index in the list shown).
+    OpenSaved(usize),
+    /// "Parties" tab: shows one kind of games (`None`: all of them).
+    GamesFilter(Option<storage::GameKind>),
+    /// "Parties" tab: scrolls the list by this many rows.
+    GamesScroll(i32),
 }
 
 /// Who the human plays against.
@@ -273,6 +285,43 @@ struct App {
     resolution: u16,
     /// Online play on FICS.
     online: online::Online,
+    /// Changes when a new game starts (a new file for the automatic save).
+    game_serial: u64,
+    /// The file the game on the board is saved to, as it goes.
+    autosave: Option<AutoSave>,
+    /// The saved game on the board (`Mode::Saved`).
+    opened: Option<OpenedGame>,
+    /// "Parties" tab: the saved games (read again when the tab opens).
+    saved_games: Option<Vec<storage::SavedGame>>,
+    /// "Parties" tab: kind of games shown (`None`: all).
+    games_filter: Option<storage::GameKind>,
+    /// "Parties" tab: first row shown.
+    games_scroll: usize,
+    /// Analyser and depth last chosen for a game review.
+    review_choice: Option<(review_ui::Analyser, review_ui::Depth)>,
+    /// The preferences as last written (written again when they change).
+    prefs_written: String,
+}
+
+/// The file the game being played is saved to.
+struct AutoSave {
+    path: std::path::PathBuf,
+    /// `game_serial` and online game number of that game.
+    serial: u64,
+    online_game: Option<u32>,
+    kind: storage::GameKind,
+    /// Date and time the game started ("YYYY.MM.DD", "HH:MM:SS").
+    date: String,
+    time: String,
+    /// What was written last: the PGN.
+    written: String,
+}
+
+/// A saved game shown on the board.
+struct OpenedGame {
+    info: storage::SavedGame,
+    /// Winner (`None`: draw) and how it ended, for a finished game.
+    result: Option<(Option<Side>, String)>,
 }
 
 /// Graphics resources that depend on the screen size.
@@ -568,6 +617,14 @@ impl App {
             move_scroll: None,
             resolution: 1000,
             online: online::Online::new(),
+            game_serial: 0,
+            autosave: None,
+            opened: None,
+            saved_games: None,
+            games_filter: None,
+            games_scroll: 0,
+            review_choice: None,
+            prefs_written: String::new(),
         }
     }
 
@@ -597,6 +654,8 @@ impl App {
 
     fn new_game(&mut self) {
         self.game = Game::new();
+        self.game_serial += 1;
+        self.opened = None;
         self.review = None;
         self.ai = None; // a running search is stopped and its result dropped
         self.anim = None;
@@ -654,6 +713,9 @@ impl App {
         if self.mode == Mode::Online {
             return self.online_player(self.human).0;
         }
+        if self.mode == Mode::Saved {
+            return self.player_label(self.human).0;
+        }
         if self.autoplay {
             self.engine_label()
         } else {
@@ -665,6 +727,14 @@ impl App {
         if self.mode == Mode::Online {
             return self.online_player(self.human.opposite()).0;
         }
+        if self.mode == Mode::Saved {
+            return self.player_label(self.human.opposite()).0;
+        }
+        self.rival_name_setup()
+    }
+
+    /// The opponent chosen in the setup (the next game against the computer).
+    fn rival_name_setup(&self) -> String {
         match self.rival {
             Rival::Bot(i) => OPPONENTS[i].name.to_string(),
             Rival::Stockfish(SfStrength::Elo(e)) => format!("Stockfish {e}"),
@@ -676,6 +746,9 @@ impl App {
     fn result(&self) -> Option<(Option<Side>, String)> {
         if self.mode == Mode::Online {
             return self.online.game.as_ref().and_then(|g| g.result.clone());
+        }
+        if self.mode == Mode::Saved {
+            return self.opened.as_ref().and_then(|o| o.result.clone());
         }
         if let Some(s) = self.resigned {
             return Some((
@@ -707,8 +780,17 @@ impl App {
 
     /// The game in PGN, with its result so far.
     fn game_pgn(&self) -> String {
+        self.game_pgn_with(&[])
+    }
+
+    /// The game in PGN; `extra` tags replace the usual ones of the same name
+    /// or are added after them.
+    fn game_pgn_with(&self, extra: &[(&'static str, String)]) -> String {
         let (white, black) = match self.mode {
             Mode::TwoPlayers => ("Joueur 1".to_string(), "Joueur 2".to_string()),
+            Mode::Saved => self.opened.as_ref().map_or_else(Default::default, |o| {
+                (o.info.white.clone(), o.info.black.clone())
+            }),
             Mode::Online => {
                 let g = self.online.game.as_ref();
                 (
@@ -748,6 +830,12 @@ impl App {
         }
         if let Some((_, why)) = self.result() {
             tags.push(("Termination", why));
+        }
+        for (k, v) in extra {
+            match tags.iter_mut().find(|(t, _)| t == k) {
+                Some(t) => t.1 = v.clone(),
+                None => tags.push((k, v.clone())),
+            }
         }
         self.game.to_pgn(&tags, result)
     }
@@ -815,6 +903,8 @@ impl App {
         if self.toast.as_ref().is_some_and(|(_, t)| now - t > 5.0) {
             self.toast = None;
         }
+        self.autosave_tick();
+        self.prefs_tick();
     }
 
     /// Saves the game and the whole series as PGN files (desktop).
@@ -870,11 +960,14 @@ impl App {
         if self.mode == Mode::Online {
             return self.online_my_turn();
         }
+        if self.mode == Mode::Saved {
+            return false;
+        }
         self.mode == Mode::TwoPlayers || (!self.autoplay && self.game.side_to_move() == self.human)
     }
 
     fn undo(&mut self) {
-        if self.mode == Mode::Online {
+        if self.mode == Mode::Online || self.mode == Mode::Saved {
             return; // online: a takeback is offered to the opponent
         }
         if self.flagged.is_some() {
@@ -891,7 +984,7 @@ impl App {
         self.result_dismissed = false;
         self.reset_selection();
         match self.mode {
-            Mode::TwoPlayers | Mode::Online => {
+            Mode::TwoPlayers | Mode::Online | Mode::Saved => {
                 self.game.undo();
             }
             Mode::VsComputer => {
@@ -912,6 +1005,7 @@ impl App {
                 | Action::OpenEngineMatch
                 | Action::TwoPlayers
                 | Action::OpenTraining
+                | Action::OpenSaved(_)
         ) || (action == Action::Rematch && self.mode != Mode::Online);
         if local && self.online_busy() {
             self.toast = Some((
@@ -948,7 +1042,7 @@ impl App {
             Action::Resign => {
                 if !self.is_over() {
                     self.resigned = Some(match self.mode {
-                        Mode::VsComputer | Mode::Online => self.human,
+                        Mode::VsComputer | Mode::Online | Mode::Saved => self.human,
                         Mode::TwoPlayers => self.game.side_to_move(),
                     });
                     self.ai = None;
@@ -969,7 +1063,21 @@ impl App {
                 self.result_dismissed = true;
                 self.open_review();
             }
-            Action::Tab(t) => self.tab = t,
+            Action::Tab(t) => {
+                if t == Tab::Games {
+                    // Read the folder again: games may have been added.
+                    self.saved_games = None;
+                }
+                self.tab = t;
+            }
+            Action::OpenSaved(i) => self.open_saved(i),
+            Action::GamesFilter(k) => {
+                self.games_filter = k;
+                self.games_scroll = 0;
+            }
+            Action::GamesScroll(d) => {
+                self.games_scroll = (self.games_scroll as i64 + d as i64).max(0) as usize;
+            }
             Action::InfoTab(on) => self.info_tab = on,
             Action::ToggleReplay => {
                 if self.replay.is_some() {
@@ -998,6 +1106,9 @@ impl App {
                 }
             }
             Action::Rematch => {
+                if self.mode == Mode::Saved {
+                    self.mode = Mode::VsComputer;
+                }
                 if self.mode == Mode::VsComputer {
                     self.series = Series::new(self.series.length);
                 }
@@ -1735,6 +1846,21 @@ impl App {
                 format!("Joueur {}", if side == Side::White { 1 } else { 2 }),
                 side_name(side).to_string(),
             ),
+            Mode::Saved => {
+                let (name, kind) = self.opened.as_ref().map_or((String::new(), None), |o| {
+                    let n = if side == Side::White {
+                        &o.info.white
+                    } else {
+                        &o.info.black
+                    };
+                    (n.clone(), o.info.kind)
+                });
+                let sub = match kind {
+                    Some(k) => format!("{} · {}", side_name(side), k.label()),
+                    None => side_name(side).to_string(),
+                };
+                (name, sub)
+            }
             Mode::VsComputer if side == self.human && self.autoplay => {
                 let sub = match *self.own_stats.lock().unwrap() {
                     Some(st) => format!(
@@ -3281,6 +3407,7 @@ async fn main() {
         macroquad::logging::error!("MyChess panic: {}", info);
     }));
     let mut app = App::new();
+    app.load_prefs();
     // Development aid: MYCHESS_REVIEW_DEMO="e2e4 e7e5 ..." loads a game
     // between two players and opens its review.
     if let Ok(moves) = std::env::var("MYCHESS_REVIEW_DEMO") {
@@ -3334,6 +3461,9 @@ async fn main() {
     if std::env::var("MYCHESS_PIECES").is_ok_and(|p| p == "staunton") {
         app.piece_set = PieceSet::Staunton;
     }
+    // The development aids above are not preferences: only the user's own
+    // changes from now on are written.
+    app.prefs_written = app.prefs_text();
     let mut gfx = Gfx {
         fonts: Fonts::load(),
         art: PieceArt::load(),
