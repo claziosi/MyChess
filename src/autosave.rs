@@ -266,3 +266,162 @@ fn utc_time() -> String {
     let t = secs % 86_400;
     format!("{:02}:{:02}:{:02}", t / 3600, (t / 60) % 60, t % 60)
 }
+
+/// How an interrupted game is taken up again.
+pub struct ResumePlan {
+    mode: Mode,
+    rival: Rival,
+    /// The side of the player (or of MyChess in an engine match).
+    human: Side,
+    autoplay: bool,
+    use_nnue: bool,
+    tc: Option<TimeControl>,
+    /// Time left (White, Black) when it was interrupted.
+    clock: Option<(f64, f64)>,
+}
+
+/// The opponent a name stands for: a character, or Stockfish.
+fn rival_from_name(name: &str) -> Option<Rival> {
+    if let Some(i) = OPPONENTS.iter().position(|o| o.name == name) {
+        return Some(Rival::Bot(i));
+    }
+    if name == "Stockfish" {
+        return Some(Rival::Stockfish(SfStrength::Full));
+    }
+    let elo = name.strip_prefix("Stockfish ")?.parse().ok()?;
+    Some(Rival::Stockfish(SfStrength::Elo(elo)))
+}
+
+impl App {
+    /// How to take up `g` again, when it can be: a game against the
+    /// computer, an engine match or a game between two players, not
+    /// finished, whose clocks (if any) were saved with time left. Not the
+    /// game being played (on the board or in the background).
+    pub fn resume_plan(&self, g: &SavedGame) -> Option<ResumePlan> {
+        if g.result != "*" && !g.result.is_empty() {
+            return None;
+        }
+        if self.parked_file().as_ref() == Some(&g.path)
+            || (self.local_or_online_live() && self.game_file().as_ref() == Some(&g.path))
+        {
+            return None;
+        }
+        let tc = match g.time_control.split_once('+') {
+            Some((b, i)) => {
+                let (b, i): (u32, u32) = (b.parse().ok()?, i.parse().ok()?);
+                Some(TimeControl {
+                    base_secs: b,
+                    inc_secs: i,
+                })
+            }
+            None if g.time_control.is_empty() || g.time_control == "-" => None,
+            None => return None,
+        };
+        // With clocks, the time left must be known and not run out.
+        let clock = match tc {
+            Some(_) => {
+                let (w, b) = g.clock.split_once('/')?;
+                let (w, b): (f64, f64) = (w.parse().ok()?, b.parse().ok()?);
+                if w <= 0.0 || b <= 0.0 {
+                    return None;
+                }
+                Some((w, b))
+            }
+            None => None,
+        };
+        let (mode, rival, human, autoplay, use_nnue) = match g.kind? {
+            GameKind::TwoPlayers => (Mode::TwoPlayers, self.rival, Side::White, false, false),
+            GameKind::Computer => {
+                let ours = |n: &str| n == "Joueur" || n.starts_with("MyChess");
+                let human = match (ours(&g.white), ours(&g.black)) {
+                    (true, false) => Side::White,
+                    (false, true) => Side::Black,
+                    _ => return None,
+                };
+                let (mine, theirs) = if human == Side::White {
+                    (&g.white, &g.black)
+                } else {
+                    (&g.black, &g.white)
+                };
+                let rival = rival_from_name(theirs)?;
+                if matches!(rival, Rival::Stockfish(_)) && self.stockfish_source.is_none() {
+                    return None;
+                }
+                let autoplay = mine != "Joueur";
+                let use_nnue = mine.starts_with("MyChess NNUE") && self.nnue.is_some();
+                (Mode::VsComputer, rival, human, autoplay, use_nnue)
+            }
+            _ => return None,
+        };
+        Some(ResumePlan {
+            mode,
+            rival,
+            human,
+            autoplay,
+            use_nnue,
+            tc,
+            clock,
+        })
+    }
+
+    /// Takes up an interrupted game again, in its own file, where it was
+    /// left (clocks included). The game being played is left, as when a
+    /// new game starts.
+    pub fn resume_saved(&mut self, info: SavedGame) {
+        let Some(plan) = self.resume_plan(&info) else {
+            self.toast = Some(("Cette partie ne peut pas être reprise".into(), get_time()));
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(&info.path) else {
+            self.toast = Some(("Impossible de lire cette partie".into(), get_time()));
+            return;
+        };
+        let game = storage::game_from_pgn(&text);
+        if game.ply_count() != storage::san_count(&text) {
+            self.toast = Some(("Cette partie ne peut pas être reprise".into(), get_time()));
+            return;
+        }
+        let tags = storage::tags(&text);
+        let tag = |n: &str| {
+            tags.iter()
+                .find(|(k, _)| k == n)
+                .map_or(String::new(), |(_, v)| v.clone())
+        };
+        self.drop_parked();
+        self.mode = plan.mode;
+        self.rival = plan.rival;
+        self.human = plan.human;
+        self.autoplay = plan.autoplay;
+        self.use_nnue = plan.use_nnue;
+        self.tc = plan.tc;
+        // A single game (the rest of a series is not kept).
+        self.series = Series::new(1);
+        self.new_game();
+        self.game = game;
+        if let (Some(c), Some((w, b))) = (self.clock.as_mut(), plan.clock) {
+            c.set_left(w, b);
+        }
+        let (date, time) = series::now_stamps();
+        let date = Some(tag("Date")).filter(|d| !d.is_empty()).unwrap_or(date);
+        let time = Some(tag("UTCTime"))
+            .filter(|t| !t.is_empty())
+            .unwrap_or(time);
+        // Saved on in the same file.
+        self.autosave = Some(AutoSave {
+            path: info.path,
+            serial: self.game_serial,
+            online_game: None,
+            kind: if plan.mode == Mode::TwoPlayers {
+                GameKind::TwoPlayers
+            } else {
+                GameKind::Computer
+            },
+            date,
+            time,
+            written: String::new(),
+        });
+        self.saved_games = None;
+        self.tab = Tab::Game;
+        self.toast = Some(("Partie reprise".into(), get_time()));
+    }
+}
