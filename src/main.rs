@@ -81,6 +81,10 @@ enum Action {
     TakeOver,
     /// Back to the game going on in the background.
     ResumeParked,
+    /// Takes up an interrupted game of the "Parties" list again.
+    ResumeSaved(usize),
+    /// Takes up the interrupted game opened on the board again.
+    ResumeOpened,
     /// The NNUE training screen (desktop).
     OpenTraining,
     /// Game review (score out of 100, errors, better moves).
@@ -852,6 +856,11 @@ impl App {
         if let Some(tc) = self.tc {
             tags.push(("TimeControl", tc.pgn()));
         }
+        // A local game keeps its clocks, so that it can be taken up again.
+        if let (Mode::VsComputer | Mode::TwoPlayers, Some(c)) = (self.mode, &self.clock) {
+            let (w, b) = c.at_last_move();
+            tags.push(("MyChessClock", format!("{w:.1}/{b:.1}")));
+        }
         if let Some((_, why)) = self.result() {
             tags.push(("Termination", why));
         }
@@ -1054,6 +1063,8 @@ impl App {
                 | Action::TwoPlayers
                 | Action::OpenTraining
                 | Action::OpenSaved(_)
+                | Action::ResumeSaved(_)
+                | Action::ResumeOpened
         ) || (action == Action::Rematch && self.mode != Mode::Online);
         if local && self.online_busy() {
             self.toast = Some((
@@ -1120,6 +1131,17 @@ impl App {
             }
             Action::OpenSaved(i) => self.open_saved(i),
             Action::ResumeParked => self.resume_parked(),
+            Action::ResumeSaved(i) => {
+                if let Some(info) = self.shown_saved_games().get(i).cloned() {
+                    self.resume_saved(info);
+                }
+            }
+            Action::ResumeOpened => {
+                if let Some(o) = self.opened.as_ref() {
+                    let info = o.info.clone();
+                    self.resume_saved(info);
+                }
+            }
             Action::AnalyseSaved(i) => {
                 if let Some(info) = self.shown_saved_games().get(i).cloned() {
                     self.analyse_saved_in_background(&info);

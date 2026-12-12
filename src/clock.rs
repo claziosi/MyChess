@@ -108,6 +108,18 @@ impl Clock {
         self.running = Some((side.opposite(), now));
     }
 
+    /// Time left on each clock (White, Black) at the last move: the time
+    /// of the side to move does not count down here.
+    pub fn at_last_move(&self) -> (f64, f64) {
+        (self.remaining[0], self.remaining[1])
+    }
+
+    /// Sets both clocks, stopped (a game taken up again).
+    pub fn set_left(&mut self, white: f64, black: f64) {
+        self.remaining = [white.max(0.0), black.max(0.0)];
+        self.running = None;
+    }
+
     /// Sets both clocks as the server reports them (online games).
     pub fn sync(&mut self, white: f64, black: f64, running: Option<Side>, now: f64) {
         self.remaining = [white.max(0.0), black.max(0.0)];
