@@ -75,17 +75,25 @@ fn find_or_fetch_net(manifest: &Path) -> PathBuf {
     );
 }
 
+/// Where the C++ compiler would take `file` from, if it knows it.
+fn compiler_file(b: &cc::Build, file: &str) -> Option<PathBuf> {
+    let out = b
+        .get_compiler()
+        .to_command()
+        .arg(format!("-print-file-name={file}"))
+        .output()
+        .ok()?;
+    let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    path.is_absolute().then_some(path)
+}
+
 /// Links C++ runtime archives statically, found where the compiler keeps them.
 fn link_static_from_compiler(b: &cc::Build, libs: &[&str]) {
-    let compiler = b.get_compiler();
     for lib in libs {
-        let out = compiler
-            .to_command()
-            .arg(format!("-print-file-name=lib{lib}.a"))
-            .output()
-            .expect("C++ compiler");
-        let file = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-        if let Some(dir) = file.parent().filter(|_| file.is_absolute()) {
+        if let Some(dir) = compiler_file(b, &format!("lib{lib}.a"))
+            .as_deref()
+            .and_then(Path::parent)
+        {
             println!("cargo:rustc-link-search=native={}", dir.display());
         }
         println!("cargo:rustc-link-lib=static={lib}");
@@ -188,11 +196,31 @@ fn main() {
             "arm" => "arm-linux-androideabi".to_string(),
             a => format!("{a}-linux-android"),
         };
-        if let Some(llvm) = b.get_compiler().path().parent().and_then(|p| p.parent()) {
-            let dir = llvm.join("sysroot/usr/lib").join(&ndk_triple);
-            println!("cargo:rustc-link-search=native={}", dir.display());
+        let ndk_lib_dir = b
+            .get_compiler()
+            .path()
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|llvm| llvm.join("sysroot/usr/lib").join(&ndk_triple));
+        // That NDK folder must NOT become a link search path: it also holds
+        // the static libc.a, libm.a and libdl.a, which would then be picked
+        // for -lc/-lm/-ldl before the API-level libc.so. armv7 fails to link
+        // ("__aeabi_memcpy@@LIBC_N has undefined version LIBC_N") and the
+        // other ABIs would embed a static libc. Copy only the two C++ archives
+        // into OUT_DIR and search there.
+        let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+        for lib in ["c++_static", "c++abi"] {
+            let name = format!("lib{lib}.a");
+            let src = compiler_file(&b, &name)
+                .filter(|p| p.is_file())
+                .or_else(|| ndk_lib_dir.as_ref().map(|d| d.join(&name)))
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| panic!("{name} not found in the Android NDK"));
+            std::fs::copy(&src, out.join(&name))
+                .unwrap_or_else(|e| panic!("copy {}: {e}", src.display()));
+            println!("cargo:rustc-link-lib=static={lib}");
         }
-        link_static_from_compiler(&b, &["c++_static", "c++abi"]);
+        println!("cargo:rustc-link-search=native={}", out.display());
     }
 
     if target.contains("windows-gnu") {
