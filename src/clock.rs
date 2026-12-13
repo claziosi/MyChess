@@ -1,5 +1,6 @@
 //! Chess clocks: standard and Fischer (increment) time controls.
 
+use crate::i18n::tr;
 use chess_engine::Color as Side;
 
 /// A time control: base time plus an increment added after each move
@@ -22,7 +23,7 @@ impl TimeControl {
     pub fn label(&self) -> String {
         let m = self.base_secs / 60;
         if self.inc_secs == 0 {
-            format!("{m} min")
+            tr!("{n} min", n = m)
         } else {
             format!("{m}+{}", self.inc_secs)
         }
@@ -35,8 +36,8 @@ impl TimeControl {
         match t {
             0..=179 => "Bullet",
             180..=599 => "Blitz",
-            600..=3599 => "Rapide",
-            _ => "Classique",
+            600..=3599 => tr("Rapide"),
+            _ => tr("Classique"),
         }
     }
 

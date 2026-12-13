@@ -126,8 +126,8 @@ impl BoardTheme {
 
     pub fn label(self) -> &'static str {
         match self {
-            BoardTheme::Walnut => "Noyer",
-            BoardTheme::Maple => "Érable clair",
+            BoardTheme::Walnut => crate::i18n::tr("Noyer"),
+            BoardTheme::Maple => crate::i18n::tr("Érable clair"),
         }
     }
 }

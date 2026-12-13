@@ -47,12 +47,12 @@ impl OnlineView {
 
     pub fn label(self) -> &'static str {
         match self {
-            OnlineView::Seeks => "Offres",
-            OnlineView::Create => "Créer",
-            OnlineView::Games => "En cours",
-            OnlineView::History => "Historique",
-            OnlineView::Chat => "Chat",
-            OnlineView::Console => "Console",
+            OnlineView::Seeks => tr("Offres"),
+            OnlineView::Create => tr("Créer"),
+            OnlineView::Games => tr("En cours"),
+            OnlineView::History => tr("Historique"),
+            OnlineView::Chat => tr("Chat"),
+            OnlineView::Console => tr("Console"),
         }
     }
 }
@@ -404,7 +404,7 @@ impl App {
                     if self.online.lichess.bot {
                         // A BOT account: MyChess plays its games.
                         self.online.engine = true;
-                        msg.push_str(" (compte BOT : MyChess joue)");
+                        msg.push_str(tr(" (compte BOT : MyChess joue)"));
                     } else {
                         // Never an engine on a human account on Lichess.
                         self.online.engine = false;
@@ -418,7 +418,7 @@ impl App {
                             credentials::forget_legacy_lichess_token();
                             self.online.lichess_profiles = credentials::profiles("lichess");
                         } else {
-                            msg.push_str(" · le jeton n'a pas pu être mémorisé");
+                            msg.push_str(tr(" · le jeton n'a pas pu être mémorisé"));
                         }
                     }
                 }
@@ -503,7 +503,7 @@ impl App {
             Notice::StoppedFollowing(n) => {
                 if let Some(g) = self.online.game.as_mut() {
                     if g.number == n && g.result.is_none() && !g.playing() {
-                        g.result = Some((None, "partie quittée".to_string()));
+                        g.result = Some((None, tr("partie quittée").to_string()));
                         self.result_dismissed = true;
                         if let Some(c) = self.clock.as_mut() {
                             c.stop(now);
@@ -515,7 +515,7 @@ impl App {
                 self.online.engine_job = None;
                 if let Some(g) = self.online.game.as_mut() {
                     if g.result.is_none() && !g.archived {
-                        g.result = Some((None, "déconnexion".to_string()));
+                        g.result = Some((None, tr("déconnexion").to_string()));
                         if let Some(c) = self.clock.as_mut() {
                             c.stop(now);
                         }
@@ -747,7 +747,7 @@ impl App {
         self.online.awaiting_moves = false;
         if !complete {
             self.toast = Some((
-                "Cette partie ne peut pas être chargée (variante ou position spéciale)".into(),
+                tr("Cette partie ne peut pas être chargée (variante ou position spéciale)").into(),
                 get_time(),
             ));
             return;
@@ -798,7 +798,7 @@ impl App {
             result: Some((
                 winner,
                 if ml.result == "*" {
-                    "en cours".into()
+                    tr("en cours").into()
                 } else {
                     why
                 },
@@ -929,7 +929,7 @@ impl App {
                     return;
                 };
                 let Some(password) = credentials::password(&name) else {
-                    self.toast = Some((format!("Mot de passe de {name} introuvable"), now));
+                    self.toast = Some((tr!("Mot de passe de {name} introuvable", name), now));
                     return;
                 };
                 o.user.text = name.clone();
@@ -955,7 +955,7 @@ impl App {
                     if o.user.text.eq_ignore_ascii_case(&name) {
                         o.password.text.clear();
                     }
-                    self.toast = Some((format!("{name} oublié"), now));
+                    self.toast = Some((tr!("{name} oublié", name), now));
                 }
             }
             OnlineAction::AddAccount => o.adding_account = !o.adding_account,
@@ -979,8 +979,10 @@ impl App {
                 let user = o.user.text.trim().to_string();
                 let password = o.password.text.clone();
                 if user.is_empty() {
-                    self.toast =
-                        Some(("Entrez votre pseudo FICS (ou jouez en invité)".into(), now));
+                    self.toast = Some((
+                        tr("Entrez votre pseudo FICS (ou jouez en invité)").into(),
+                        now,
+                    ));
                     return;
                 }
                 credentials::save(&o.saved());
@@ -989,7 +991,8 @@ impl App {
                         credentials::add_profile("fics", &user);
                         o.fics_profiles = credentials::profiles("fics");
                     } else {
-                        self.toast = Some(("Le mot de passe n'a pas pu être mémorisé".into(), now));
+                        self.toast =
+                            Some((tr("Le mot de passe n'a pas pu être mémorisé").into(), now));
                     }
                 } else if !o.remember {
                     credentials::remove_profile("fics", &user);
@@ -1065,7 +1068,7 @@ impl App {
             OnlineAction::Challenge => {
                 let who = o.challenge.text.trim().to_string();
                 if who.is_empty() {
-                    self.toast = Some(("Entrez le pseudo du joueur à défier".into(), now));
+                    self.toast = Some((tr("Entrez le pseudo du joueur à défier").into(), now));
                     return;
                 }
                 let mut cmd = format!(
@@ -1140,7 +1143,7 @@ impl App {
                 self.analyse_when_loaded = matches!(a, OnlineAction::AnalyseGame(_));
                 self.loaded_history_date = Some(e.date.clone());
                 if self.online_busy() {
-                    self.toast = Some(("Terminez d'abord votre partie en cours".into(), now));
+                    self.toast = Some((tr("Terminez d'abord votre partie en cours").into(), now));
                     return;
                 }
                 let o = &mut self.online;
@@ -1156,7 +1159,7 @@ impl App {
                 o.premove = None;
                 if o.engine {
                     self.toast = Some((
-                        "MyChess joue pour vous. Sur FICS, un programme doit utiliser un compte « ordinateur » (C) enregistré auprès des administrateurs.".into(),
+                        tr("MyChess joue pour vous. Sur FICS, un programme doit utiliser un compte « ordinateur » (C) enregistré auprès des administrateurs.").into(),
                         now,
                     ));
                 }
@@ -1202,7 +1205,7 @@ impl App {
                 let token = o.token.text.trim().to_string();
                 if token.is_empty() {
                     self.toast = Some((
-                        "Collez un jeton Lichess, ou « Connexion par le navigateur »".into(),
+                        tr("Collez un jeton Lichess, ou « Connexion par le navigateur »").into(),
                         now,
                     ));
                     return true;
@@ -1225,7 +1228,7 @@ impl App {
                     return true;
                 };
                 let Some(token) = credentials::lichess_token(&name) else {
-                    self.toast = Some((format!("Jeton de {name} introuvable"), now));
+                    self.toast = Some((tr!("Jeton de {name} introuvable", name), now));
                     return true;
                 };
                 o.lichess_remember = true;
@@ -1238,7 +1241,7 @@ impl App {
                     credentials::remove_profile("lichess", &name);
                     o.lichess_profiles = credentials::profiles("lichess");
                     o.token.text.clear();
-                    self.toast = Some((format!("{name} oublié (jeton effacé)"), now));
+                    self.toast = Some((tr!("{name} oublié (jeton effacé)", name), now));
                 }
             }
             OnlineAction::LichessOAuth => {
@@ -1248,7 +1251,7 @@ impl App {
                         if !lichess::open_url(&url) {
                             miniquad::window::clipboard_set(&url);
                             self.toast = Some((
-                                "Ouvrez le lien copié dans le presse-papiers avec votre navigateur"
+                                tr("Ouvrez le lien copié dans le presse-papiers avec votre navigateur")
                                     .into(),
                                 now,
                             ));
@@ -1261,7 +1264,7 @@ impl App {
                 let url = lichess::token_page();
                 if !lichess::open_url(&url) {
                     miniquad::window::clipboard_set(&url);
-                    self.toast = Some(("Lien copié dans le presse-papiers".into(), now));
+                    self.toast = Some((tr("Lien copié dans le presse-papiers").into(), now));
                 }
             }
             OnlineAction::Cancel => {
@@ -1310,7 +1313,7 @@ impl App {
             OnlineAction::Challenge => {
                 let who = o.challenge.text.trim().to_string();
                 if who.is_empty() {
-                    self.toast = Some(("Entrez le pseudo du joueur à défier".into(), now));
+                    self.toast = Some((tr("Entrez le pseudo du joueur à défier").into(), now));
                     return true;
                 }
                 let (b, i, r, c) = (o.seek_base, o.seek_inc, o.seek_rated, color(o.seek_color));
@@ -1327,7 +1330,7 @@ impl App {
                 } else {
                     o.bot_confirm = Some(now);
                     self.toast = Some((
-                        "Irréversible : le compte devient un BOT (pour un compte qui n'a jamais joué). Cliquez à nouveau pour confirmer.".into(),
+                        tr("Irréversible : le compte devient un BOT (pour un compte qui n'a jamais joué). Cliquez à nouveau pour confirmer.").into(),
                         now,
                     ));
                 }
@@ -1375,7 +1378,7 @@ impl App {
                     .and_then(|(_, _, h)| h.get(i))
                     .map(|e| e.date.clone());
                 if self.online_busy() {
-                    self.toast = Some(("Terminez d'abord votre partie en cours".into(), now));
+                    self.toast = Some((tr("Terminez d'abord votre partie en cours").into(), now));
                     return true;
                 }
                 let o = &mut self.online;
@@ -1390,7 +1393,7 @@ impl App {
                     o.premove = None;
                 } else {
                     self.toast = Some((
-                        "Interdit sur Lichess : un programme ne joue que sur un compte BOT (Bot API). Créez un compte dédié et passez-le en BOT dans « Créer ».".into(),
+                        tr("Interdit sur Lichess : un programme ne joue que sur un compte BOT (Bot API). Créez un compte dédié et passez-le en BOT dans « Créer ».").into(),
                         now,
                     ));
                 }
@@ -1434,16 +1437,16 @@ impl App {
         if g.playing() && side == self.human && self.online.engine {
             if let Some(st) = *self.own_stats.lock().unwrap() {
                 sub = format!(
-                    "{sub} · MyChess · {} · prof. {}",
+                    "{sub} · MyChess · {} · {}",
                     format_nps(st.nps),
-                    st.depth
+                    tr!("prof. {depth}", depth = st.depth)
                 );
             } else {
-                sub.push_str(" · MyChess joue");
+                sub.push_str(tr(" · MyChess joue"));
             }
         }
         let shown = if name.eq_ignore_ascii_case(&self.online.lobby().me) && g.playing() {
-            format!("{name} (vous)")
+            tr!("{name} (vous)", name)
         } else {
             name.clone()
         };
@@ -1459,10 +1462,14 @@ impl App {
         if !g.kind.is_empty() {
             parts.push(format!(
                 "{} {}",
-                if g.rated { "classée" } else { "amicale" },
+                if g.rated {
+                    tr("classée")
+                } else {
+                    tr("amicale")
+                },
                 if g.lichess {
-                    // Lichess sends the speed, already in French.
-                    g.kind.as_str()
+                    // Lichess sends the speed (translated in `lichess.rs`).
+                    i18n::tr_dyn(&g.kind)
                 } else {
                     fics::GameType::from_name(&g.kind).label()
                 }
@@ -1472,7 +1479,7 @@ impl App {
             parts.push(format!("{}+{}", g.base_min, g.inc_secs));
         }
         if g.number > 0 && !g.lichess {
-            parts.push(format!("partie {}", g.number));
+            parts.push(tr!("partie {n}", n = g.number));
         }
         parts.join(" · ")
     }

@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::icons::{nav_button, Icon};
-use chess_engine::review::{self, Eval, MoveClass, PosEval, Review};
+use chess_engine::review::{self, Amount, Comment, Eval, MoveClass, PosEval, Review};
 use chess_engine::{Limits, Position};
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
@@ -37,9 +37,9 @@ impl Depth {
 
     fn label(self) -> &'static str {
         match self {
-            Depth::Quick => "Rapide",
-            Depth::Normal => "Normale",
-            Depth::Deep => "Approfondie",
+            Depth::Quick => tr("Rapide|analyse"),
+            Depth::Normal => tr("Normale"),
+            Depth::Deep => tr("Approfondie"),
         }
     }
 }
@@ -160,7 +160,8 @@ fn class_glyph(c: MoveClass) -> &'static str {
         MoveClass::Best => "",
         MoveClass::Excellent => "!",
         MoveClass::Good => "",
-        MoveClass::Book => "T",
+        // Initial of the "Book" class name in each language.
+        MoveClass::Book => tr("T"),
         MoveClass::Forced => "=",
         MoveClass::Inaccuracy => "?!",
         MoveClass::Mistake => "?",
@@ -390,7 +391,7 @@ impl App {
             }
             Analyser::Stockfish => {
                 let Some(source) = self.stockfish_source.clone() else {
-                    return Err("Stockfish n'est pas disponible.".into());
+                    return Err(tr("Stockfish n'est pas disponible.").into());
                 };
                 let engine = self.stockfish.clone();
                 std::thread::spawn(move || {
@@ -493,7 +494,7 @@ impl App {
         let res = match job.rx.try_recv() {
             Ok(r) => r,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("L'analyse s'est interrompue.".into()),
+            Err(TryRecvError::Disconnected) => Err(tr("L'analyse s'est interrompue.").into()),
         };
         match res {
             Ok(evals) => {
@@ -517,7 +518,7 @@ impl App {
         };
         let a = analysis_record(&self.game, evals, r, analyser, depth, label);
         if storage::write_analysis(&path, &a).is_err() {
-            self.toast = Some(("Impossible d'enregistrer l'analyse".into(), get_time()));
+            self.toast = Some((tr("Impossible d'enregistrer l'analyse").into(), get_time()));
         }
         self.saved_games = None;
     }
@@ -574,7 +575,7 @@ impl App {
                     k += 1;
                     continue;
                 }
-                Err(TryRecvError::Disconnected) => Err("L'analyse s'est interrompue.".into()),
+                Err(TryRecvError::Disconnected) => Err(tr("L'analyse s'est interrompue.").into()),
             };
             let b = self.bg_analyses.remove(k);
             match res {
@@ -583,7 +584,7 @@ impl App {
                     let a = analysis_record(&b.game, &evals, &r, b.analyser, b.depth, b.label);
                     if storage::write_analysis(&b.path, &a).is_err() {
                         self.toast =
-                            Some(("Impossible d'enregistrer l'analyse".into(), get_time()));
+                            Some((tr("Impossible d'enregistrer l'analyse").into(), get_time()));
                     }
                     self.saved_games = None;
                 }
@@ -687,7 +688,7 @@ impl App {
         let inner = area;
         let mut close = false;
         let mut start = false;
-        let title = "Analyse de la partie";
+        let title = tr("Analyse de la partie");
         let tsize = fit_size(title, &gfx.fonts.title, u * 1.3, inner.w);
         text_in(
             title,
@@ -702,7 +703,7 @@ impl App {
             Phase::Setup => {
                 let mut y = inner.y + u * 3.2;
                 text(
-                    "Moteur d'analyse",
+                    tr("Moteur d'analyse"),
                     inner.x,
                     y,
                     &gfx.fonts.bold,
@@ -714,7 +715,7 @@ impl App {
                 let sf_label = if sf_ok {
                     "Stockfish 19"
                 } else {
-                    "Stockfish (absent)"
+                    tr("Stockfish (absent)")
                 };
                 for (k, (label, a)) in [
                     ("MyChess", Analyser::MyChess),
@@ -732,13 +733,20 @@ impl App {
                 }
                 y += u * 3.0;
                 let hint = match st.analyser {
-                    Analyser::MyChess => "Notre moteur à pleine puissance.",
-                    Analyser::Stockfish => "Le moteur le plus fort, intégré à l'application.",
+                    Analyser::MyChess => tr("Notre moteur à pleine puissance."),
+                    Analyser::Stockfish => tr("Le moteur le plus fort, intégré à l'application."),
                 };
                 let hs = fit_size(hint, &gfx.fonts.regular, u * 0.85, inner.w);
                 text(hint, inner.x, y, &gfx.fonts.regular, hs, MUTED);
                 y += u * 1.8;
-                text("Profondeur", inner.x, y, &gfx.fonts.bold, u * 0.95, IVORY);
+                text(
+                    tr("Profondeur"),
+                    inner.x,
+                    y,
+                    &gfx.fonts.bold,
+                    u * 0.95,
+                    IVORY,
+                );
                 y += u * 0.6;
                 let cw3 = (inner.w - u * 1.2) / 3.0;
                 for (k, d) in Depth::ALL.into_iter().enumerate() {
@@ -750,19 +758,19 @@ impl App {
                 y += u * 3.0;
                 let secs = (plies + 1) as f64 * st.depth.millis() as f64 / 1000.0;
                 let est = if secs < 60.0 {
-                    format!("Durée estimée : {} s", secs.ceil())
+                    tr!("Durée estimée : {s} s", s = secs.ceil())
                 } else {
-                    format!(
-                        "Durée estimée : {} min {:02} s",
-                        (secs / 60.0) as u32,
-                        secs as u32 % 60
+                    tr!(
+                        "Durée estimée : {m} min {s} s",
+                        m = (secs / 60.0) as u32,
+                        s = format!("{:02}", secs as u32 % 60)
                     )
                 };
                 text(&est, inner.x, y, &gfx.fonts.regular, u * 0.85, MUTED);
                 let by = (y + u * 1.2).min(inner.y + inner.h - bh);
                 if button(
                     Rect::new(inner.x, by, inner.w, bh),
-                    "Lancer l'analyse",
+                    tr("Lancer l'analyse"),
                     &gfx.fonts.bold,
                     u * 1.0,
                     true,
@@ -773,10 +781,13 @@ impl App {
             Phase::Running(job) => {
                 let done = job.done.load(Ordering::Relaxed);
                 let line = format!(
-                    "{} · position {} sur {}",
+                    "{} · {}",
                     st.engine_label,
-                    done.min(job.total),
-                    job.total
+                    tr!(
+                        "position {n} sur {total}",
+                        n = done.min(job.total),
+                        total = job.total
+                    )
                 );
                 let size = fit_size(&line, &gfx.fonts.regular, u * 0.9, inner.w);
                 text(
@@ -799,7 +810,7 @@ impl App {
                 }
                 if button(
                     Rect::new(inner.x, inner.y + u * 6.0, inner.w, bh),
-                    "Annuler",
+                    tr("Annuler"),
                     &gfx.fonts.regular,
                     u * 0.95,
                     false,
@@ -816,7 +827,7 @@ impl App {
                 }
                 if button(
                     Rect::new(inner.x, y + u * 0.4, inner.w, bh),
-                    "Fermer",
+                    tr("Fermer"),
                     &gfx.fonts.regular,
                     u * 0.95,
                     false,
@@ -922,7 +933,7 @@ impl App {
                     badge(vec2(inner.x + rh * 0.45, ry + rh * 0.5), rh * 0.42, *c, gfx);
                     let col = if dim { MUTED } else { IVORY };
                     text(
-                        c.name(),
+                        class_name(*c),
                         inner.x + rh * 1.2,
                         ry + rh * 0.72,
                         &gfx.fonts.regular,
@@ -954,8 +965,8 @@ impl App {
         let bw = (inner.w - (n - 1.0) * gap) / n;
         let at_end = self.view.is_none();
         for (k, (icon, label, a, enabled)) in [
-            (Icon::First, "Début", Action::ViewStart, cur > 0),
-            (Icon::Prev, "Coup précédent", Action::ViewPrev, cur > 0),
+            (Icon::First, tr("Début"), Action::ViewStart, cur > 0),
+            (Icon::Prev, tr("Coup précédent"), Action::ViewPrev, cur > 0),
             (
                 if self.replay.is_some() {
                     Icon::Pause
@@ -963,15 +974,15 @@ impl App {
                     Icon::Play
                 },
                 if self.replay.is_some() {
-                    "Pause"
+                    tr("Pause")
                 } else {
-                    "Rejouer les coups"
+                    tr("Rejouer les coups")
                 },
                 Action::ToggleReplay,
                 true,
             ),
-            (Icon::Next, "Coup suivant", Action::ViewNext, !at_end),
-            (Icon::Last, "Fin", Action::ViewEnd, !at_end),
+            (Icon::Next, tr("Coup suivant"), Action::ViewNext, !at_end),
+            (Icon::Last, tr("Fin"), Action::ViewEnd, !at_end),
         ]
         .into_iter()
         .enumerate()
@@ -985,7 +996,7 @@ impl App {
         let bw2 = (inner.w - 2.0 * gap) / 3.0;
         if button(
             Rect::new(inner.x, y2, bw2, nav_h),
-            "Erreur préc.",
+            tr("Erreur préc."),
             &gfx.fonts.regular,
             u * 0.85,
             false,
@@ -994,7 +1005,7 @@ impl App {
         }
         if button(
             Rect::new(inner.x + bw2 + gap, y2, bw2, nav_h),
-            "Erreur suiv.",
+            tr("Erreur suiv."),
             &gfx.fonts.bold,
             u * 0.85,
             true,
@@ -1003,7 +1014,7 @@ impl App {
         }
         if button(
             Rect::new(inner.x + 2.0 * (bw2 + gap), y2, bw2, nav_h),
-            "Nouvelle analyse",
+            tr("Nouvelle analyse"),
             &gfx.fonts.regular,
             u * 0.85,
             false,
@@ -1073,7 +1084,7 @@ impl App {
                 small,
                 MUTED,
             );
-            let label = "Note de précision";
+            let label = tr("Note de précision");
             text_in(
                 label,
                 Rect::new(
@@ -1154,8 +1165,9 @@ fn draw_move_card(area: Rect, u: f32, mr: Option<&review::MoveReview>, plies: us
         area.h - 2.0 * pad,
     );
     let Some(m) = mr else {
-        let msg = format!(
-            "Position de départ. Avancez coup par coup ({plies} demi-coups) ou allez à l'erreur suivante."
+        let msg = tr!(
+            "Position de départ. Avancez coup par coup ({plies} demi-coups) ou allez à l'erreur suivante.",
+            plies
         );
         for (k, line) in wrap(&msg, &gfx.fonts.regular, u * 0.85, inner.w)
             .iter()
@@ -1176,9 +1188,9 @@ fn draw_move_card(area: Rect, u: f32, mr: Option<&review::MoveReview>, plies: us
     badge(vec2(inner.x + rad, inner.y + rad), rad, m.class, gfx);
     let number = m.ply / 2 + 1;
     let head = if m.mover == Side::White {
-        format!("{number}. {}", m.san)
+        format!("{number}. {}", i18n::san(&m.san))
     } else {
-        format!("{number}… {}", m.san)
+        format!("{number}… {}", i18n::san(&m.san))
     };
     let hx = inner.x + rad * 2.0 + u * 0.5;
     text(
@@ -1191,7 +1203,7 @@ fn draw_move_card(area: Rect, u: f32, mr: Option<&review::MoveReview>, plies: us
     );
     let hw = text_width(&head, &gfx.fonts.bold, u * 1.05);
     text(
-        &format!(" · {}", m.class.name()),
+        &format!(" · {}", class_name(m.class)),
         hx + hw,
         inner.y + rad * 1.35,
         &gfx.fonts.bold,
@@ -1204,7 +1216,7 @@ fn draw_move_card(area: Rect, u: f32, mr: Option<&review::MoveReview>, plies: us
     } else {
         m.after.flip()
     };
-    let ev = white_eval.label();
+    let ev = white_eval.label_with(i18n::decimal_sep());
     let ew = text_width(&ev, &gfx.fonts.bold, u * 0.9);
     let eval_box = Rect::new(
         inner.x + inner.w - ew - u * 0.8,
@@ -1241,7 +1253,7 @@ fn draw_move_card(area: Rect, u: f32, mr: Option<&review::MoveReview>, plies: us
     let max_lines = ((inner.y + inner.h - y - size * 0.3) / lh + 1.0)
         .floor()
         .max(1.0) as usize;
-    let lines = wrap(&m.comment, &gfx.fonts.regular, size, inner.w);
+    let lines = wrap(&comment_text(&m.comment), &gfx.fonts.regular, size, inner.w);
     let n = lines.len().min(max_lines);
     for (k, line) in lines.iter().take(n).enumerate() {
         let line = if k + 1 == n && lines.len() > n {
@@ -1251,5 +1263,169 @@ fn draw_move_card(area: Rect, u: f32, mr: Option<&review::MoveReview>, plies: us
         };
         text(&line, inner.x, y, &gfx.fonts.regular, size, IVORY);
         y += lh;
+    }
+}
+
+fn class_name(c: MoveClass) -> &'static str {
+    match c {
+        MoveClass::Brilliant => tr("Brillant"),
+        MoveClass::Best => tr("Meilleur coup"),
+        MoveClass::Excellent => tr("Excellent"),
+        MoveClass::Good => tr("Bon coup"),
+        MoveClass::Book => tr("Théorie"),
+        MoveClass::Forced => tr("Forcé"),
+        MoveClass::Inaccuracy => tr("Imprécision"),
+        MoveClass::Mistake => tr("Erreur"),
+        MoveClass::Miss => tr("Occasion manquée"),
+        MoveClass::Blunder => tr("Gaffe"),
+    }
+}
+
+fn amount(a: Amount) -> &'static str {
+    match a {
+        Amount::Pawn => tr("un pion"),
+        Amount::TwoPawns => tr("deux pions"),
+        Amount::Piece => tr("une pièce"),
+        Amount::Rook => tr("une Tour (ou l'équivalent)"),
+        Amount::Queen => tr("la Dame (ou l'équivalent)"),
+    }
+}
+
+/// The explanation of a move, in the player's language.
+fn comment_text(c: &Comment) -> String {
+    let san = |s: &String| i18n::san(s);
+    let better = |b: &Option<String>| {
+        b.as_ref().map_or(String::new(), |b| {
+            tr!(" Il fallait jouer {best}.", best = san(b))
+        })
+    };
+    match c {
+        Comment::Brilliant => tr("Un sacrifice brillant, et le meilleur coup !").to_string(),
+        Comment::Best => tr("Le meilleur coup.").to_string(),
+        Comment::Excellent => {
+            tr("Excellent : presque aussi fort que le meilleur coup.").to_string()
+        }
+        Comment::Good { better: Some(b) } => {
+            tr!(
+                "Un bon coup. {best} était un peu plus précis.",
+                best = san(b)
+            )
+        }
+        Comment::Good { better: None } => tr("Un bon coup.").to_string(),
+        Comment::Book => tr("Un coup de la théorie des ouvertures.").to_string(),
+        Comment::Forced => tr("Le seul coup légal.").to_string(),
+        Comment::AllowsMate {
+            moves: 1,
+            reply,
+            better: b,
+        } => {
+            tr!(
+                "Ce coup permet un mat immédiat : {reply}.",
+                reply = san(reply)
+            ) + &better(b)
+        }
+        Comment::AllowsMate {
+            moves,
+            reply,
+            better: b,
+        } => tr!(
+            "Ce coup permet à l'adversaire de mater en {moves} coups, en commençant par {reply}.",
+            moves,
+            reply = san(reply)
+        ) + &better(b),
+        Comment::MissedMate { moves: 1, best } => {
+            tr!("Vous aviez un mat en un coup : {best} !", best = san(best))
+        }
+        Comment::MissedMate { moves, best } => tr!(
+            "Vous aviez un mat en {moves} coups qui commençait par {best}.",
+            moves,
+            best = san(best)
+        ),
+        Comment::LeavesHanging {
+            reply,
+            piece,
+            square,
+            better: b,
+        } => {
+            let what = match piece {
+                PieceKind::Knight => tr!("le Cavalier en {square} n'est plus défendu", square),
+                PieceKind::Bishop => tr!("le Fou en {square} n'est plus défendu", square),
+                PieceKind::Rook => tr!("la Tour en {square} n'est plus défendue", square),
+                _ => tr!("la Dame en {square} n'est plus défendue", square),
+            };
+            tr!("Après {reply}, {what}.", reply = san(reply), what) + &better(b)
+        }
+        Comment::LosesMaterial {
+            reply: Some(reply),
+            amount: a,
+            better: b,
+        } => {
+            tr!(
+                "Après {reply}, vous perdez {amount}.",
+                reply = san(reply),
+                amount = amount(*a)
+            ) + &better(b)
+        }
+        Comment::LosesMaterial {
+            reply: None,
+            amount: a,
+            better: b,
+        } => tr!("Ce coup perd {amount}.", amount = amount(*a)) + &better(b),
+        Comment::MissedCapture {
+            best,
+            piece,
+            square,
+        } => {
+            let what = match piece {
+                PieceKind::Knight => tr!("Le Cavalier en {square} était à prendre", square),
+                PieceKind::Bishop => tr!("Le Fou en {square} était à prendre", square),
+                PieceKind::Rook => tr!("La Tour en {square} était à prendre", square),
+                _ => tr!("La Dame en {square} était à prendre", square),
+            };
+            tr!(
+                "{best} gagnait du matériel : {what}.",
+                best = san(best),
+                what
+            )
+        }
+        Comment::MissedGain { best, amount: a } => {
+            tr!(
+                "{best} gagnait {amount}.",
+                best = san(best),
+                amount = amount(*a)
+            )
+        }
+        Comment::Worse {
+            class,
+            best,
+            eval_best,
+            eval_after,
+            reply,
+        } => {
+            let base = match class {
+                MoveClass::Miss => {
+                    tr("L'adversaire venait de se tromper, mais ce coup laisse passer l'occasion.")
+                }
+                MoveClass::Blunder => tr("Ce coup gâche la position."),
+                MoveClass::Mistake => tr("Ce coup dégrade nettement la position."),
+                _ => tr("Il y avait plus précis."),
+            };
+            let reply = reply.as_ref().map_or(String::new(), |r| {
+                tr!(
+                    " L'adversaire peut maintenant répondre {reply}.",
+                    reply = san(r)
+                )
+            });
+            match best {
+                Some(b) => tr!(
+                    "{base} Le meilleur coup était {best} (évaluation {before} au lieu de {after}).",
+                    base,
+                    best = san(b),
+                    before = eval_best.label_with(i18n::decimal_sep()),
+                    after = eval_after.label_with(i18n::decimal_sep())
+                ) + &reply,
+                None => format!("{base}{reply}"),
+            }
+        }
     }
 }

@@ -8,6 +8,7 @@
 //! - The preferences are in "reglages.txt" in the same folder (one
 //!   `key=value` per line, see `prefs.rs`).
 
+use crate::i18n::tr;
 use std::path::{Path, PathBuf};
 
 use chess_engine::{Game, Position};
@@ -64,8 +65,8 @@ impl GameKind {
     /// "Ordinateur", "Deux joueurs", "FICS", "Lichess".
     pub fn label(self) -> &'static str {
         match self {
-            GameKind::Computer => "Ordinateur",
-            GameKind::TwoPlayers => "Deux joueurs",
+            GameKind::Computer => tr("Ordinateur"),
+            GameKind::TwoPlayers => tr("Deux joueurs"),
             GameKind::Fics => "FICS",
             GameKind::Lichess => "Lichess",
         }
