@@ -78,7 +78,7 @@ fn list_row(r: Rect, u: f32) -> bool {
             CARD_BG
         },
     );
-    hover && is_mouse_button_released(MouseButton::Left)
+    clicked_in(r)
 }
 
 /// "− value +" stepper. Returns the new value.
@@ -140,12 +140,12 @@ impl App {
         let mut flow = Flow::new(at.x, at.y + u * 1.3, at.w, bh, u * 0.4);
         for (i, name) in names.iter().enumerate() {
             let label = name.clone();
-            let w = (text_width(&label, &gfx.fonts.bold, fs) + u * 2.0).min(at.w - xw);
+            let w = (text_width(&label, &gfx.fonts.regular, fs) + u * 2.0).min(at.w - xw);
             let r = flow.next(w + xw);
             if button(
                 Rect::new(r.x, r.y, w, r.h),
                 &label,
-                &gfx.fonts.bold,
+                &gfx.fonts.regular,
                 fs,
                 true,
             ) {
@@ -227,11 +227,11 @@ impl App {
         // The server.
         let mut flow = Flow::new(area.x, y, area.w, u * 1.9, u * 0.4);
         for (label, sv) in [("Lichess", Server::Lichess), ("FICS", Server::Fics)] {
-            let w = text_width(label, &gfx.fonts.bold, fs) + u * 2.0;
+            let w = text_width(label, &gfx.fonts.regular, fs) + u * 2.0;
             if chip(
                 flow.next(w),
                 label,
-                &gfx.fonts.bold,
+                &gfx.fonts.regular,
                 fs,
                 self.online.server == sv,
             ) && !busy

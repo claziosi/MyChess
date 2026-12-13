@@ -14,6 +14,8 @@ pub enum Icon {
     /// Games of the series (a stack of score sheets).
     Games,
     Settings,
+    Fullscreen,
+    Windowed,
     First,
     Prev,
     Play,
@@ -127,7 +129,7 @@ pub fn draw_icon(icon: Icon, c: Vec2, size: f32, color: Color, bg: Color) {
         c,
         h: size / 2.0,
         color,
-        t: (size * 0.095).max(1.5),
+        t: (size * 0.075).max(1.2),
     };
     let hole = Pen { color: bg, ..pen };
     match icon {
@@ -170,7 +172,7 @@ pub fn draw_icon(icon: Icon, c: Vec2, size: f32, color: Color, bg: Color) {
             for i in 0..teeth {
                 let a = i as f32 / teeth as f32 * 2.0 * PI;
                 let thick = Pen {
-                    t: pen.h * 0.36,
+                    t: pen.h * 0.30,
                     ..pen
                 };
                 let (s, e) = (0.45, 0.78);
@@ -180,7 +182,15 @@ pub fn draw_icon(icon: Icon, c: Vec2, size: f32, color: Color, bg: Color) {
                 draw_line(p.x, p.y, q.x, q.y, thick.t, color);
             }
             pen.circle(0.0, 0.0, 0.6);
-            hole.circle(0.0, 0.0, 0.25);
+            hole.circle(0.0, 0.0, 0.31);
+        }
+        Icon::Fullscreen | Icon::Windowed => {
+            for x in [-1.0, 1.0] {
+                for y in [-1.0, 1.0] {
+                    let d = if icon == Icon::Fullscreen { 0.78 } else { 0.30 };
+                    pen.polyline(&[(0.30 * x, 0.78 * y), (d * x, d * y), (0.78 * x, 0.30 * y)]);
+                }
+            }
         }
         Icon::First => {
             pen.line((-0.55, -0.6), (-0.55, 0.6));
@@ -322,86 +332,93 @@ pub fn draw_tooltip(font: &Font, unit: f32) {
     if !crate::DESKTOP {
         return;
     }
-    let size = (unit * 0.8).round();
-    let w = text_width(&label, font, size) + unit * 1.2;
+    let margin = unit * 0.3;
+    let size = fit_size(&label, font, unit * 0.8, sw() - 2.0 * unit);
+    let w = (text_width(&label, font, size) + unit * 1.2).min(sw() - 2.0 * margin);
     let h = unit * 1.6;
     let mut x = a.x + a.w / 2.0 - w / 2.0;
-    x = x.clamp(pt(4.0), sw() - w - pt(4.0));
+    x = x.clamp(margin, (sw() - w - margin).max(margin));
     let mut y = a.y - h - unit * 0.3;
     if y < 4.0 {
         y = a.y + a.h + unit * 0.3;
     }
     let r = Rect::new(x, y, w, h);
-    rounded_rect(r, h * 0.25, Color::new(0.05, 0.04, 0.03, 0.96));
+    rounded_rect(r, h * 0.25, INK);
     rounded_outline(r, h * 0.25, 1.0, BRASS_SOFT);
     text_in(&label, r, font, size, IVORY, true);
 }
 
-/// A square-ish icon button. `on` marks a toggled state. Returns true when
-/// clicked (on release). Shows `label` as a tooltip on hover.
-pub fn icon_button(r: Rect, icon: Icon, label: &str, enabled: bool, on: bool) -> bool {
-    let mouse = mouse();
-    let hover = enabled && r.contains(mouse);
-    let pressed = hover && is_mouse_button_down(MouseButton::Left);
-    let radius = r.h.min(r.w) * 0.2;
-    let bg = if on {
-        Color::new(0.85, 0.70, 0.42, 0.22)
-    } else if hover {
-        Color::new(1.0, 0.92, 0.78, 0.10)
-    } else {
-        Color::new(1.0, 0.92, 0.78, 0.0)
-    };
-    rounded_rect(r, radius, bg);
-    let color = if !enabled {
-        Color::new(0.72, 0.66, 0.58, 0.35)
-    } else if hover || on {
-        BRASS
-    } else {
-        Color::new(0.82, 0.76, 0.68, 1.0)
-    };
-    let s = r.h.min(r.w) * 0.52;
-    let c = vec2(
-        r.x + r.w / 2.0,
-        r.y + r.h / 2.0 + if pressed { 1.0 } else { 0.0 },
-    );
-    draw_icon(icon, c, s, color, Color::new(0.11, 0.09, 0.07, 1.0));
+/// Short captions when space allows, with the full action on hover.
+pub fn icon_button(
+    r: Rect,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+    caption: Option<(&str, &Font)>,
+) -> bool {
+    let inside = r.contains(mouse());
+    let hover = enabled && inside;
+    let danger = icon == Icon::Resign;
     if hover {
-        set_tooltip(label, r);
+        let bg = if danger {
+            Color::new(0.46, 0.18, 0.16, 1.0)
+        } else {
+            BUTTON_HOVER
+        };
+        rounded_rect(r, r.h * 0.18, bg);
     }
-    hover && is_mouse_button_released(MouseButton::Left)
-}
-
-/// A wide button with an icon on the left of its label, in the style of the
-/// navigation buttons. Returns true when clicked.
-pub fn nav_button(r: Rect, icon: Icon, label: &str, enabled: bool) -> bool {
-    let mouse = mouse();
-    let hover = enabled && r.contains(mouse);
-    let pressed = hover && is_mouse_button_down(MouseButton::Left);
-    let radius = r.h * 0.2;
-    rounded_rect(
-        Rect::new(r.x, r.y + 2.0, r.w, r.h),
-        radius,
-        Color::new(0.0, 0.0, 0.0, 0.30),
-    );
-    let face = Rect::new(r.x, r.y + if pressed { 1.0 } else { 0.0 }, r.w, r.h);
-    rounded_rect(face, radius, if hover { BUTTON_HOVER } else { BUTTON_BG });
-    let color = if !enabled {
-        Color::new(0.72, 0.66, 0.58, 0.35)
+    let fg = if !enabled {
+        Color::new(0.43, 0.51, 0.49, 1.0)
+    } else if danger {
+        Color::new(1.0, 0.64, 0.56, 1.0)
     } else if hover {
         BRASS
     } else {
         IVORY
     };
-    let s = (r.h * 0.42).min(r.w * 0.5);
-    draw_icon(
-        icon,
-        vec2(face.x + face.w / 2.0, face.y + face.h / 2.0),
-        s,
-        color,
-        BUTTON_BG,
-    );
+    let side = r.h.min(r.w);
+    let (cy, size) = if let Some((short, font)) = caption {
+        let fs = fit_size(short, font, r.h * 0.225, r.w * 0.94);
+        text_in(
+            short,
+            Rect::new(r.x, r.y + r.h * 0.62, r.w, r.h * 0.30),
+            font,
+            fs,
+            fg,
+            true,
+        );
+        (r.y + r.h * 0.34, side * 0.42)
+    } else {
+        (r.center().y, side * 0.56)
+    };
+    draw_icon(icon, vec2(r.center().x, cy), size, fg, PANEL_BG);
+    if inside && caption.is_none_or(|(short, _)| short != label) {
+        set_tooltip(label, r);
+    }
+    enabled && clicked_in(r)
+}
+
+/// Score sheet and analysis playback controls.
+pub fn nav_button(r: Rect, icon: Icon, label: &str, enabled: bool) -> bool {
+    let hover = enabled && r.contains(mouse());
+    let primary = matches!(icon, Icon::Play | Icon::Pause) && enabled;
+    let (bg, fg) = match (primary, enabled, hover) {
+        (true, _, true) => (BUTTON_PRIMARY_HOVER, INK),
+        (true, _, false) => (BUTTON_PRIMARY, INK),
+        (_, false, _) => (CARD_BG, Color::new(0.42, 0.50, 0.48, 1.0)),
+        (_, _, true) => (BUTTON_HOVER, BRASS),
+        _ => (BUTTON_BG, IVORY),
+    };
+    let dy = if hover && is_mouse_button_down(MouseButton::Left) {
+        r.h * 0.035
+    } else {
+        0.0
+    };
+    let face = Rect::new(r.x, r.y + dy, r.w, r.h);
+    rounded_rect(face, r.h * 0.2, bg);
+    draw_icon(icon, face.center(), (r.h * 0.48).min(r.w * 0.5), fg, bg);
     if hover {
         set_tooltip(label, r);
     }
-    hover && is_mouse_button_released(MouseButton::Left)
+    enabled && clicked_in(r)
 }

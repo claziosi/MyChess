@@ -13,6 +13,15 @@ pub struct Fonts {
 }
 
 impl Fonts {
+    /// Reserve bold labels for the current item.
+    pub fn label(&self, active: bool) -> &Font {
+        if active {
+            &self.bold
+        } else {
+            &self.regular
+        }
+    }
+
     pub fn load() -> Fonts {
         let load = |bytes: &[u8]| {
             let mut f = load_ttf_font_from_bytes(bytes).expect("embedded font is valid");

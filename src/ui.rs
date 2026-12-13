@@ -62,16 +62,27 @@ fn font_params(size: f32) -> (u16, f32) {
     (fs as u16, size / fs)
 }
 
-pub const BRASS: Color = Color::new(0.85, 0.70, 0.42, 1.0);
-pub const BRASS_SOFT: Color = Color::new(0.85, 0.70, 0.42, 0.35);
-pub const IVORY: Color = Color::new(0.96, 0.93, 0.87, 1.0);
-pub const MUTED: Color = Color::new(0.72, 0.66, 0.58, 1.0);
-pub const PANEL_BG: Color = Color::new(0.09, 0.075, 0.06, 0.82);
-pub const CARD_BG: Color = Color::new(1.0, 0.95, 0.85, 0.05);
-pub const BUTTON_BG: Color = Color::new(0.24, 0.17, 0.12, 1.0);
-pub const BUTTON_HOVER: Color = Color::new(0.33, 0.23, 0.15, 1.0);
-pub const BUTTON_PRIMARY: Color = Color::new(0.62, 0.46, 0.24, 1.0);
-pub const BUTTON_PRIMARY_HOVER: Color = Color::new(0.72, 0.55, 0.30, 1.0);
+// Warm wood and brass against a dark green, low-glare playing surface.
+pub const BRASS: Color = Color::new(0.93, 0.77, 0.49, 1.0);
+pub const BRASS_SOFT: Color = Color::new(0.93, 0.77, 0.49, 0.40);
+pub const IVORY: Color = Color::new(0.96, 0.95, 0.91, 1.0);
+pub const MUTED: Color = Color::new(0.67, 0.74, 0.71, 1.0);
+pub const INK: Color = Color::new(0.055, 0.09, 0.085, 1.0);
+pub const PANEL_BG: Color = Color::new(0.102, 0.151, 0.146, 1.0);
+pub const CARD_BG: Color = Color::new(0.94, 1.0, 0.98, 0.055);
+pub const DIVIDER: Color = Color::new(0.84, 0.95, 0.9, 0.14);
+pub const SELECTED: Color = Color::new(0.93, 0.77, 0.49, 0.14);
+pub const BUTTON_BG: Color = Color::new(0.17, 0.235, 0.224, 1.0);
+pub const BUTTON_HOVER: Color = Color::new(0.21, 0.30, 0.28, 1.0);
+pub const BUTTON_PRIMARY: Color = BRASS;
+pub const BUTTON_PRIMARY_HOVER: Color = Color::new(1.0, 0.85, 0.58, 1.0);
+
+pub fn surface(r: Rect, u: f32) {
+    let radius = u * 0.8;
+    soft_shadow(r, radius, u * 0.85, vec2(0.0, u * 0.3), 0.32);
+    rounded_rect(r, radius, PANEL_BG);
+    rounded_outline(r, radius, (u * 0.05).max(1.0), DIVIDER);
+}
 
 pub fn rounded_rect(r: Rect, radius: f32, color: Color) {
     let rad = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
@@ -198,8 +209,14 @@ pub fn text_in(s: &str, r: Rect, font: &Font, size: f32, color: Color, center: b
 
 /// Shrinks the font size until `s` fits in `max_w`.
 pub fn fit_size(s: &str, font: &Font, size: f32, max_w: f32) -> f32 {
-    let mut sz = size;
-    while sz > 9.0 && text_width(s, font, sz) > max_w {
+    let width = text_width(s, font, size);
+    if width <= max_w || width == 0.0 {
+        return size;
+    }
+    // Jump to the estimated size first. Stepping through every intermediate
+    // pixel would populate the glyph atlas at dozens of sizes on a 4K display.
+    let mut sz = (size * max_w / width).round().max(1.0);
+    while sz > 1.0 && text_width(s, font, sz) > max_w {
         sz -= 1.0;
     }
     sz
@@ -239,41 +256,26 @@ pub fn button(r: Rect, label: &str, font: &Font, size: f32, primary: bool) -> bo
     } else {
         (BUTTON_BG, BUTTON_HOVER)
     };
-    let dy = if pressed { 1.0 } else { 0.0 };
-    // Bottom edge gives a little depth.
-    rounded_rect(
-        Rect::new(r.x, r.y + 2.0, r.w, r.h),
-        radius,
-        Color::new(0.0, 0.0, 0.0, 0.35),
-    );
+    let dy = if pressed { r.h * 0.035 } else { 0.0 };
     let face = Rect::new(r.x, r.y + dy, r.w, r.h);
     rounded_rect(face, radius, if hover { bg_hover } else { bg });
-    // Top highlight.
-    draw_line(
-        face.x + radius,
-        face.y + 1.0,
-        face.x + face.w - radius,
-        face.y + 1.0,
-        1.0,
-        Color::new(1.0, 0.9, 0.7, if primary { 0.35 } else { 0.12 }),
-    );
     let sz = fit_size(label, font, size, r.w * 0.88);
     let color = if primary {
-        Color::new(0.12, 0.08, 0.04, 1.0)
+        INK
     } else if hover {
         BRASS
     } else {
         IVORY
     };
     text_in(label, face, font, sz, color, true);
-    hover && is_mouse_button_released(MouseButton::Left)
+    clicked_in(r)
 }
 
 /// A selectable chip (toggle). Returns true when tapped (on release).
 pub fn chip(r: Rect, label: &str, font: &Font, size: f32, selected: bool) -> bool {
     let mouse = mouse();
     let hover = r.contains(mouse);
-    let radius = r.h * 0.5;
+    let radius = r.h * 0.23;
     let bg = match (selected, hover) {
         (true, _) => BUTTON_PRIMARY,
         (false, true) => BUTTON_HOVER,
@@ -281,10 +283,10 @@ pub fn chip(r: Rect, label: &str, font: &Font, size: f32, selected: bool) -> boo
     };
     rounded_rect(r, radius, bg);
     if !selected {
-        rounded_outline(r, radius, 1.0, BRASS_SOFT);
+        rounded_outline(r, radius, (r.h * 0.025).max(0.75), DIVIDER);
     }
     let color = if selected {
-        Color::new(0.12, 0.08, 0.04, 1.0)
+        INK
     } else if hover {
         BRASS
     } else {
@@ -292,7 +294,7 @@ pub fn chip(r: Rect, label: &str, font: &Font, size: f32, selected: bool) -> boo
     };
     let sz = fit_size(label, font, size, r.w * 0.9);
     text_in(label, r, font, sz, color, true);
-    hover && is_mouse_button_released(MouseButton::Left)
+    clicked_in(r)
 }
 
 /// Lays out chips left to right, wrapping to new rows.
@@ -359,9 +361,28 @@ use std::sync::atomic::AtomicBool;
 /// then off).
 static TEXT_FOCUS: AtomicBool = AtomicBool::new(false);
 
-/// Call at the start of each frame.
-pub fn begin_text_frame() {
+thread_local! {
+    static PRESS_START: std::cell::Cell<Option<Vec2>> = const { std::cell::Cell::new(None) };
+}
+
+/// Call at the start of each frame, after setting the render scale.
+pub fn begin_input_frame() {
     TEXT_FOCUS.store(false, Ordering::Relaxed);
+    if is_mouse_button_pressed(MouseButton::Left) {
+        PRESS_START.with(|p| p.set(Some(mouse())));
+    } else if !is_mouse_button_down(MouseButton::Left)
+        && !is_mouse_button_released(MouseButton::Left)
+    {
+        PRESS_START.with(|p| p.set(None));
+    }
+}
+
+/// Dragging a piece off the board and releasing over a button (especially
+/// Resign) must never activate that button.
+pub fn clicked_in(r: Rect) -> bool {
+    is_mouse_button_released(MouseButton::Left)
+        && r.contains(mouse())
+        && PRESS_START.with(|p| p.get().is_some_and(|start| r.contains(start)))
 }
 
 pub fn text_focused() -> bool {

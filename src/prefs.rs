@@ -13,6 +13,35 @@ fn pref_path() -> Option<std::path::PathBuf> {
     storage::data_dir().map(|d| d.join(FILE))
 }
 
+// The desktop window is created before App. Share a single read so both
+// start in the same mode, without opening a small window and resizing it.
+fn initial_text() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| {
+        pref_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default()
+    })
+}
+
+fn fullscreen_choice(text: &str) -> bool {
+    text.lines()
+        .rev()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            match (key.trim(), value.trim()) {
+                ("plein_ecran", "0") => Some(false),
+                ("plein_ecran", "1") => Some(true),
+                _ => None,
+            }
+        })
+        .unwrap_or(true)
+}
+
+pub fn initial_fullscreen() -> bool {
+    DESKTOP && fullscreen_choice(initial_text())
+}
+
 /// A value from a fixed list, by its name in the file.
 pub(crate) fn pick<T: Copy>(v: &str, all: &[(&str, T)]) -> Option<T> {
     all.iter().find(|(n, _)| *n == v).map(|(_, t)| *t)
@@ -140,6 +169,9 @@ impl App {
             ("offre_elo_min", o.seek_min.to_string()),
             ("offre_elo_max", o.seek_max.to_string()),
         ];
+        if DESKTOP {
+            lines.push(("plein_ecran", flag(self.fullscreen)));
+        }
         if let Some((a, d)) = self.review_choice {
             lines.push(("analyse_moteur", name_of(a, &ANALYSERS).into()));
             lines.push(("analyse_profondeur", name_of(d, &DEPTHS).into()));
@@ -153,10 +185,7 @@ impl App {
 
     /// Reads the preferences file, if there is one.
     pub fn load_prefs(&mut self) {
-        let Some(text) = pref_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
-            return;
-        };
-        self.apply_prefs(&text);
+        self.apply_prefs(initial_text());
         self.prefs_written = self.prefs_text();
     }
 
@@ -273,6 +302,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_starts_fullscreen_unless_windowed_was_selected() {
+        assert!(fullscreen_choice("resolution=750\n"));
+        assert!(fullscreen_choice("plein_ecran=invalide"));
+        assert!(!fullscreen_choice("plein_ecran = 0\nresolution=1000"));
+        assert!(fullscreen_choice("plein_ecran=0\nplein_ecran=1"));
+    }
 
     #[test]
     fn values_round_trip() {
