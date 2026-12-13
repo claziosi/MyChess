@@ -4,3 +4,14 @@
 .DS_Store
 /build-apple
 /dist
+
+# Never commit signing keys or credentials
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+.env
+.env.*
+*service-account*.json
+google-services.json
+GoogleService-Info.plist

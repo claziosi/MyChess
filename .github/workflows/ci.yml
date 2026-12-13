@@ -1,11 +1,11 @@
 name: CI
 
-# No GitHub-hosted runner is used: everything runs on Charles's own agents.
-#  - VPS agent (self-hosted, Linux): tests, Linux, Windows (cross-compiled with
+# No GitHub-hosted runner is used: everything runs on self-hosted agents.
+#  - Linux agent (self-hosted, Linux): tests, Linux, Windows (cross-compiled with
 #    MinGW) and Android builds.
-#  - MacBook agent (self-hosted, macOS): macOS app and iOS app.
+#  - macOS agent (self-hosted, macOS): macOS app and iOS app.
 # Builds start only by hand (Actions > CI > Run workflow, or the API), never
-# on a push, a tag or a pull request: Charles decides when to build. A run
+# on a push, a tag or a pull request: the maintainer decides when to build. A run
 # publishes a GitHub release with the chosen platforms' downloads.
 
 on:
@@ -192,7 +192,7 @@ jobs:
   # Sends the APK to Firebase App Distribution. Needs (repository settings):
   #  - secret FIREBASE_SERVICE_ACCOUNT: JSON key of a service account with the
   #    "Firebase App Distribution Admin" role;
-  #  - variable FIREBASE_ANDROID_APP_ID (optional): another Android app id than MyChess's;
+  #  - variable FIREBASE_ANDROID_APP_ID: the Firebase Android app id (1:...:android:...);
   #  - variable FIREBASE_TESTER_GROUPS (optional): group aliases, comma-separated.
   firebase:
     name: Envoyer aux testeurs (Firebase)
@@ -209,8 +209,7 @@ jobs:
           node-version: '22'
       - name: Firebase App Distribution
         env:
-          # Not a secret: the variable only overrides it (another Firebase project).
-          APP_ID: ${{ vars.FIREBASE_ANDROID_APP_ID || '1:178014158799:android:b12814506a81fd581cdcba' }}
+          APP_ID: ${{ vars.FIREBASE_ANDROID_APP_ID }}
           GROUPS: ${{ vars.FIREBASE_TESTER_GROUPS }}
           SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           NOTES: ${{ inputs.notes }}

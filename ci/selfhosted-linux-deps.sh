@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs what the Linux jobs need on the self-hosted VPS agent, only when it
+# Installs what the Linux jobs need on the self-hosted Linux agent, only when it
 # is missing: build tools, macroquad's X11/GL/ALSA headers, MinGW (Windows
 # cross-compilation), zip/unzip.
 set -euo pipefail
@@ -26,7 +26,7 @@ if [ "$(id -u)" -eq 0 ]; then
 elif sudo -n true 2>/dev/null; then
   SUDO="sudo -n"
 else
-  echo "::error::Missing packages on the VPS agent: ${need[*]}. Install them once with: sudo apt-get install -y ${need[*]}"
+  echo "::error::Missing packages on the Linux agent: ${need[*]}. Install them once with: sudo apt-get install -y ${need[*]}"
   exit 1
 fi
 export DEBIAN_FRONTEND=noninteractive
