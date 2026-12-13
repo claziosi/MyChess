@@ -1,325 +1,330 @@
 # MyChess
 
-Jeu d'échecs multiplateforme écrit **100 % en Rust** avec [macroquad](https://macroquad.rs) :
-Android, iOS, Windows, macOS (et Linux).
+A cross-platform chess game written **100% in Rust** with [macroquad](https://macroquad.rs):
+Android, iOS, Windows, macOS (and Linux).
 
-Sur ordinateur, MyChess démarre en **plein écran** au premier lancement.
-Utilisez **F11** ou **Réglages → Affichage** pour passer en fenêtre et revenir
-en plein écran. L'application mémorise ce choix. **Échap** ferme d'abord la
-fenêtre de configuration ou d'entraînement si elle est ouverte.
+The app's interface is in French. Interface labels below are quoted in French,
+followed by their English meaning.
 
-- **Affichage 4K et Retina**. Dans **Réglages → Résolution de rendu**, choisissez
-  **Native** pour utiliser tous les pixels disponibles. La taille de rendu
-  s'affiche en pixels. Les options 75 % et 50 % réduisent la définition des
-  textures sans changer la taille de la fenêtre.
-- **Navigation**. Sur écran large, le menu se trouve à gauche, l'échiquier
-  entre les deux joueurs et la feuille de partie à droite. Si la fenêtre
-  rétrécit, les onglets passent au-dessus du panneau. En portrait, ils
-  restent en bas de l'écran.
-- **Partie**. Les coups des Blancs et des Noirs sont numérotés et présentés
-  en deux colonnes. Cliquez sur un coup pour retrouver la position ou utilisez
-  les commandes de lecture. Le volet Détails affiche la cadence, les joueurs
-  et les statistiques du moteur en mode paysage.
-- **Apparence**. Trois jeux de pièces (Classiques, Modernes, Staunton) et deux
-  échiquiers (noyer et érable clair) sont proposés dans Réglages.
+On desktop, MyChess starts in **full screen** on first launch. Use **F11** or
+**Réglages → Affichage** (Settings → Display) to switch to windowed mode and
+back to full screen. The app remembers this choice. **Esc** first closes the
+setup or training window if one is open.
+
+- **4K and Retina displays**. In **Réglages → Résolution de rendu** (Settings →
+  Render resolution), choose **Native** to use every available pixel. The render
+  size is shown in pixels. The 75% and 50% options lower texture resolution
+  without changing the window size.
+- **Navigation**. On wide screens, the menu is on the left, the board sits
+  between the two players and the score sheet is on the right. When the window
+  gets narrower, the tabs move above the panel. In portrait, they stay at the
+  bottom of the screen.
+- **Game**. White's and Black's moves are numbered and shown in two columns.
+  Click a move to go back to that position, or use the playback controls. In
+  landscape, the Details pane shows the time control, the players and the
+  engine statistics.
+- **Appearance**. Three piece sets (Classic, Modern, Staunton) and two boards
+  (walnut and light maple) are available in Settings.
 
 <details>
-<summary>Captures de la version précédente</summary>
+<summary>Screenshots of the previous version</summary>
 
-<img src="docs/desktop.png" width="600" alt="Ordinateur"> <img src="docs/mobile.png" width="210" alt="Mobile">
+<img src="docs/desktop.png" width="600" alt="Desktop"> <img src="docs/mobile.png" width="210" alt="Mobile">
 
-<img src="docs/erable-staunton.png" width="600" alt="Échiquier érable clair et pièces Staunton">
+<img src="docs/erable-staunton.png" width="600" alt="Light maple board and Staunton pieces">
 
 </details>
 
-- **Parties enregistrées automatiquement** : chaque partie jouée est enregistrée
-  au fil des coups, un fichier PGN par partie, dans `Documents/MyChess/parties`
-  (stockage privé de l'app sur Android et iOS), avec son type dans le tag
-  `MyChessMode` : contre l'ordinateur, deux joueurs, en ligne sur FICS ou sur
-  Lichess. L'onglet Historique (Archives en mode compact) permet de filtrer les
-  parties par type et de les rouvrir pour les rejouer ou les analyser. L'analyse
-  (notes /100, classement des coups, moteur) est gardée à côté d'elle
-  (`.analyse`) : elle réapparaît sans relancer le moteur, et la liste affiche
-  la note de précision de chaque joueur. Une partie pas encore analysée
-  s'analyse depuis la liste (bouton « Analyser », en arrière-plan, plusieurs à
-  la fois), et « Analyser » dans l'historique FICS ou Lichess range la partie
-  dans l'historique local avec son analyse.
-- **Préférences conservées** entre deux lancements dans
-  `Documents/MyChess/reglages.txt` : pièces, échiquier, résolution, adversaire,
-  cadence, série, couleur, threads, NNUE, filtres et offres en ligne, moteur et
-  profondeur d'analyse.
-- Toutes les règles : coups légaux, roque, prise en passant, promotion (au choix),
-  échec, mat, pat, règle des 50 coups, triple répétition, matériel insuffisant.
-- 10 adversaires avec leur personnalité et leur portrait, de Léo (≈ 600 Elo) à
-  L'Oracle (le moteur à pleine puissance, ≈ 2800 contre Stockfish).
-- **Mode tournoi** : séries de 1 à 10 parties contre un personnage ou contre
-  Stockfish (de 2400 Elo à pleine puissance), couleurs alternées, score
-  (gains, nulles, défaites) mis à jour après chaque partie.
-- **Match moteur contre moteur** : MyChess joue seul contre Stockfish (bridé de
-  2400 à 3190 Elo ou à pleine puissance) ou contre un personnage, la série
-  s'enchaîne automatiquement et chaque partie est enregistrée en PGN.
-- Pendules : cadences standard et Fischer (incrément), de 1 min à 30 min, ou
-  cadence personnalisée (temps initial + incrément par coup).
-- Moteur multi-thread (Lazy SMP), nombre de threads réglable, vitesse de calcul
-  (positions/s), threads et profondeur affichés discrètement.
-- **Analyse de partie** (inspirée de la « Game Review » de chess.com) : MyChess ou
-  Stockfish analyse toute la partie, chaque joueur reçoit une note sur 100
-  (100 = partie parfaite), chaque coup est classé (brillant, meilleur coup,
-  excellent, bon, théorie, imprécision, erreur, occasion manquée, gaffe) avec une
-  explication des erreurs et une flèche vers le meilleur coup.
-- **Stockfish 19 intégré** à l'application sur toutes les plateformes : rien à
-  installer.
-- Revue de la partie coup par coup, sauvegarde PGN de la partie et de toute la série.
-- Mode 2 joueurs sur le même appareil, choix de la couleur, annulation de coup,
-  rotation du plateau, historique des coups en notation algébrique.
-- Jeu au clic ou au glisser-déposer, souris comme tactile, avec animation des coups.
-  Mise en page adaptée au portrait (téléphone) et au paysage (ordinateur, tablette).
-- Échiquier en marqueterie (érable et noyer, cadre acajou) généré par le code à la
-  taille exacte de l'écran, pièces vectorielles (SVG) rendues nettes à toute taille
-  avec [resvg](https://github.com/linebender/resvg), deux jeux de pièces au choix.
-- Notation des coups en français (R, D, T, F, C), pièces prises et avantage matériel.
+- **Games saved automatically**: every game is saved move by move, one PGN file
+  per game, in `Documents/MyChess/parties` (the app's private storage on Android
+  and iOS), with its type in the `MyChessMode` tag: against the computer, two
+  players, online on FICS or on Lichess. The History tab (Archives in compact
+  mode) filters games by type and reopens them to replay or analyse them. The
+  analysis (scores out of 100, move classification, engine) is kept next to the
+  game (`.analyse`): it comes back without running the engine again, and the
+  list shows each player's accuracy score. A game that has not been analysed yet
+  can be analysed from the list (« Analyser » button, in the background, several
+  at a time), and « Analyser » in the FICS or Lichess history stores the game in
+  the local history together with its analysis.
+- **Preferences kept** between launches in `Documents/MyChess/reglages.txt`:
+  pieces, board, resolution, opponent, time control, series, colour, threads,
+  NNUE, online filters and seeks, analysis engine and depth.
+- All the rules: legal moves, castling, en passant, promotion (to any piece),
+  check, checkmate, stalemate, 50-move rule, threefold repetition, insufficient
+  material.
+- 10 opponents, each with a personality and a portrait, from Léo (≈ 600 Elo) to
+  L'Oracle (the engine at full strength, ≈ 2800 against Stockfish).
+- **Tournament mode**: series of 1 to 10 games against a character or against
+  Stockfish (from 2400 Elo to full strength), alternating colours, score (wins,
+  draws, losses) updated after each game.
+- **Engine vs engine match**: MyChess plays on its own against Stockfish
+  (limited to 2400–3190 Elo, or at full strength) or against a character; the
+  series runs automatically and every game is saved as PGN.
+- Clocks: standard and Fischer (increment) time controls from 1 min to 30 min,
+  or a custom time control (base time + increment per move).
+- Multi-threaded engine (Lazy SMP), adjustable thread count, search speed
+  (positions/s), threads and depth shown unobtrusively.
+- **Game review** (inspired by chess.com's "Game Review"): MyChess or Stockfish
+  analyses the whole game, each player gets a score out of 100 (100 = perfect
+  game), and each move is classified (brilliant, best move, excellent, good,
+  book, inaccuracy, mistake, missed win, blunder) with an explanation of the
+  errors and an arrow pointing to the best move.
+- **Stockfish 19 built into** the app on every platform: nothing to install.
+- Move-by-move game replay, PGN export of the game and of the whole series.
+- Two-player mode on the same device, colour choice, take-back, board flip,
+  move list in algebraic notation.
+- Click-to-move or drag and drop, with mouse or touch, with move animation.
+  Layout adapted to portrait (phone) and landscape (desktop, tablet).
+- Marquetry board (maple and walnut, mahogany frame) generated by the code at
+  the exact screen size, vector (SVG) pieces rendered sharply at any size with
+  [resvg](https://github.com/linebender/resvg), several piece sets to choose from.
+- Moves written in French notation (R, D, T, F, C for king, queen, rook, bishop,
+  knight), captured pieces and material balance.
 
 ## Architecture
 
 ```
 MyChess/
-├── engine/            crate `chess-engine` : Rust pur, aucune dépendance
-│   ├── src/types.rs     couleurs, pièces, cases, coups
-│   ├── src/position.rs  plateau, FEN, génération des coups, attaques
-│   ├── src/game.rs      partie : historique, fin de partie, annulation, SAN
-│   ├── src/eval.rs      évaluation (PeSTO + structure de pions, mobilité, roi...)
-│   ├── src/search.rs    recherche PVS multi-thread (Lazy SMP), table de transposition
-│   ├── src/book.rs      livre d'ouvertures
-│   ├── src/ai.rs        niveaux de force des adversaires
-│   ├── src/bin/mychess-uci.rs  le moteur en programme UCI
-│   ├── examples/match.rs       matchs contre Stockfish pour mesurer l'Elo
-│   └── tests/           tests (perft de référence, règles spéciales, IA)
-├── src/               application macroquad
-│   ├── main.rs          entrées, rendu, boucle de jeu
-│   ├── layout.rs        disposition des menus, des joueurs et du plateau
-│   ├── panel.rs         panneau à onglets : barre d'outils, coups, navigation, réglages
-│   ├── icons.rs         icônes dessinées (barre d'outils, boutons) et infobulles
-│   ├── assets.rs        polices et pièces SVG embarquées, rendu resvg
-│   ├── wood.rs          textures bois procédurales (plateau, cadre, fond)
-│   └── ui.rs            panneaux arrondis, ombres, textes, boutons
-├── assets/            polices (Cinzel, Lato) et pièces SVG, avec leurs licences
-└── ios/               Info.plist et script de build iOS
+├── engine/            `chess-engine` crate: pure Rust, no dependencies
+│   ├── src/types.rs     colours, pieces, squares, moves
+│   ├── src/position.rs  board, FEN, move generation, attacks
+│   ├── src/game.rs      game: history, game end, take-back, SAN
+│   ├── src/eval.rs      evaluation (PeSTO + pawn structure, mobility, king...)
+│   ├── src/search.rs    multi-threaded PVS search (Lazy SMP), transposition table
+│   ├── src/book.rs      opening book
+│   ├── src/ai.rs        opponents' strength levels
+│   ├── src/bin/mychess-uci.rs  the engine as a UCI program
+│   ├── examples/match.rs       matches against Stockfish to measure Elo
+│   └── tests/           tests (reference perft, special rules, AI)
+├── src/               macroquad application
+│   ├── main.rs          input, rendering, game loop
+│   ├── layout.rs        layout of menus, players and board
+│   ├── panel.rs         tabbed panel: toolbar, moves, navigation, settings
+│   ├── icons.rs         drawn icons (toolbar, buttons) and tooltips
+│   ├── assets.rs        embedded fonts and SVG pieces, resvg rendering
+│   ├── wood.rs          procedural wood textures (board, frame, background)
+│   └── ui.rs            rounded panels, shadows, text, buttons
+├── assets/            fonts (Cinzel, Lato) and SVG pieces, with their licences
+└── ios/               Info.plist and iOS build script
 ```
 
-Le moteur ne connaît pas macroquad : on peut le tester seul, ou le réutiliser
-avec une autre interface.
+The engine knows nothing about macroquad: it can be tested on its own, or reused
+with another interface.
 
-## Lancer sur ordinateur
+## Running on desktop
 
-Prérequis : [Rust](https://rustup.rs) (stable).
+Requirements: [Rust](https://rustup.rs) (stable).
 
 ```bash
 cargo run --release
 ```
 
-Utilisez `F11` pour basculer entre les deux modes d'affichage et `Échap` pour
-quitter le plein écran. `U` ou `Retour arrière` annule le dernier coup, `F`
-tourne le plateau, `P` change le jeu de pièces et `S` enregistre le PGN.
-Les touches `←`, `→`, `Début` et `Fin` permettent de parcourir la partie.
+Use `F11` to toggle between the two display modes and `Esc` to leave full
+screen. `U` or `Backspace` takes back the last move, `F` flips the board, `P`
+changes the piece set and `S` saves the PGN. The `←`, `→`, `Home` and `End`
+keys step through the game.
 
-Pour démarrer depuis une position précise (pratique pour déboguer) :
+To start from a given position (handy for debugging):
 
 ```bash
 MYCHESS_FEN="4k3/P7/8/8/8/8/8/4K3 w - - 0 1" cargo run --release
 ```
 
-Sous Linux, il faut les bibliothèques système :
+On Linux, you need the system libraries:
 `sudo apt install libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev`.
 
 ### Windows
 
-`cargo build --release` produit `target\release\mychess.exe`, autonome.
+`cargo build --release` produces a self-contained `target\release\mychess.exe`.
 
 ### macOS
 
-`cargo build --release` produit `target/release/mychess`. Pour créer l'application
-universelle `build-apple/MyChess.app` (Apple Silicon et Intel) avec le réseau
-Stockfish et son icône, utilisez le script du projet sur un Mac avec Xcode.
+`cargo build --release` produces `target/release/mychess`. To build the universal
+app `build-apple/MyChess.app` (Apple Silicon and Intel) with the Stockfish
+network and its icon, use the project script on a Mac with Xcode.
 
 ```bash
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 ./ci/apple-package.sh macos
 ```
 
-Le script crée aussi l'archive `dist/MyChess-macos-universal.zip`.
+The script also creates the `dist/MyChess-macos-universal.zip` archive.
 
-## Mode tournoi et Stockfish
+## Tournament mode and Stockfish
 
-« Nouvelle partie → Contre l’ordinateur » ouvre le choix de l'adversaire, puis de la cadence, du nombre
-de parties, de vos pièces pour la première partie (elles alternent ensuite) et
-du nombre de threads de calcul.
+« Nouvelle partie → Contre l'ordinateur » (New game → Against the computer) opens
+the choice of opponent, then of the time control, the number of games, your
+colour for the first game (colours then alternate) and the number of search
+threads.
 
-**Stockfish 19** est compilé dans MyChess (dossier `stockfish/`) : il n'y a
-aucun programme à télécharger ni à placer à côté de l'application, sur
-ordinateur comme sur mobile. Stockfish est sous licence GPL v3 : les versions
-de MyChess qui l'intègrent sont distribuées sous GPL v3 (voir
-[LICENCES.md](LICENCES.md)). `cargo build --release --no-default-features`
-construit MyChess sans Stockfish ; sur ordinateur, cette version peut encore
-utiliser un exécutable Stockfish placé à côté de l'app ou indiqué dans
-`MYCHESS_STOCKFISH`.
+**Stockfish 19** is compiled into MyChess (`stockfish/` folder): there is no
+program to download or to place next to the app, on desktop or on mobile.
+Stockfish is licensed under the GPL v3: the MyChess builds that include it are
+distributed under the GPL v3 (see [LICENCES.md](LICENCES.md)).
+`cargo build --release --no-default-features` builds MyChess without Stockfish;
+on desktop, that build can still use a Stockfish executable placed next to the
+app or given in `MYCHESS_STOCKFISH`.
 
-Le réseau NNUE de Stockfish (≈ 100 Mo) n'est pas dans git :
-`tools/fetch-stockfish-net.sh` (ou le premier `cargo build`) le télécharge une
-fois. Il est compilé dans l'exécutable sous Linux et Windows, et rangé une seule
-fois dans le bundle macOS/iOS et dans les assets de l'APK Android.
+Stockfish's NNUE network (≈ 100 MB) is not in git:
+`tools/fetch-stockfish-net.sh` (or the first `cargo build`) downloads it once.
+It is compiled into the executable on Linux and Windows, and stored only once in
+the macOS/iOS bundle and in the Android APK assets.
 
-Dans « Face à lui », choisissez **MyChess (notre moteur)** pour un match moteur
-contre moteur : MyChess joue à pleine puissance avec les threads choisis, les
-deux moteurs partagent le même livre d'ouvertures, l'évaluation, la profondeur,
-la vitesse et le nombre de positions de chacun s'affichent en direct, et la
-partie suivante démarre seule. « Prendre la main » rend la partie en cours au
-joueur.
+In « Face à lui » (Opponent), choose **MyChess (notre moteur)** (MyChess, our
+engine) for an engine vs engine match: MyChess plays at full strength with the
+chosen threads, both engines share the same opening book, each engine's
+evaluation, depth, speed and node count are shown live, and the next game starts
+on its own. « Prendre la main » (Take over) hands the current game back to the
+player.
 
-Les forces proposées vont de 2400 à 3190 Elo (`UCI_LimitStrength`, un thread)
-jusqu'à la pleine puissance (tous les threads choisis).
+The available strengths range from 2400 to 3190 Elo (`UCI_LimitStrength`, one
+thread) up to full strength (all the chosen threads).
 
-Les parties sont enregistrées en PGN dans `Documents/MyChess` : un fichier par
-partie et un fichier avec toute la série.
+Games are saved as PGN in `Documents/MyChess`: one file per game and one file
+with the whole series.
 
-## Jouer en ligne (FICS)
+## Playing online (FICS)
 
-L'onglet **En ligne** joue sur [FICS](https://www.freechess.org), le serveur
-d'échecs gratuit (freechess.org, port 5000) :
+The **En ligne** (Online) tab plays on [FICS](https://www.freechess.org), the
+free chess server (freechess.org, port 5000):
 
-- connexion avec un compte (le mot de passe n'est mémorisé que si on le demande :
-  trousseau macOS/iOS, Gestionnaire d'identification Windows ; fichier privé
-  ailleurs) ou en invité ; **Timeseal 2** (implémentation originale,
-  `src/fics.rs`) pour que la pendule ne compte pas le temps de transit ;
-- liste des offres en direct, filtrée (cadence, classée/amicale, Elo min/max,
-  échecs classiques seuls, sans ordinateurs) ; un clic accepte l'offre ;
-- création d'offres (cadence, classée, couleur, Elo de l'adversaire) et défis ;
-- partie avec pendules du serveur, coup anticipé (premove), propositions de
-  nulle / reprise / annulation, abandon, revanche, messages de l'adversaire ;
-- parties en cours à observer, historique, journal et fiche d'un joueur ;
-  une partie de l'historique se charge dans l'analyse (note sur 100) ;
-- chat (tell, canaux) et console pour n'importe quelle commande FICS ;
-- option « MyChess joue pour moi » : selon les règles de FICS, un programme ne
-  doit jouer que sur un compte « ordinateur » (titre C) demandé aux administrateurs.
+- log in with an account (the password is only remembered if you ask for it:
+  macOS/iOS Keychain, Windows Credential Manager, a private file elsewhere) or
+  as a guest; **Timeseal 2** (original implementation, `src/fics.rs`) so that
+  network transit time is not counted on the clock;
+- live list of seeks, filtered (time control, rated/casual, min/max Elo,
+  standard chess only, no computers); one click accepts a seek;
+- creating seeks (time control, rated, colour, opponent's Elo) and challenges;
+- games with server clocks, premoves, draw / takeback / abort offers,
+  resignation, rematch, messages from the opponent;
+- ongoing games to observe, history, log and player profile; a game from the
+  history loads into the analysis (score out of 100);
+- chat (tell, channels) and a console for any FICS command;
+- « MyChess joue pour moi » (MyChess plays for me) option: under FICS rules, a
+  program may only play on a "computer" account (title C) requested from the
+  administrators.
 
-Pour développer sans réseau : `MYCHESS_FICS_HOST=127.0.0.1:5055` vise un serveur
-de test local, `MYCHESS_FICS_AUTO=guest` s'y connecte au démarrage.
+To develop without a network: `MYCHESS_FICS_HOST=127.0.0.1:5055` targets a local
+test server, and `MYCHESS_FICS_AUTO=guest` connects to it at startup.
 
-## Jouer en ligne (Lichess)
+## Playing online (Lichess)
 
-Le même onglet **En ligne** propose aussi [Lichess](https://lichess.org) (choix
-« Lichess » / « FICS » en haut de l'écran de connexion), avec les mêmes pages :
+The same **En ligne** (Online) tab also offers [Lichess](https://lichess.org)
+(« Lichess » / « FICS » choice at the top of the login screen), with the same
+pages:
 
-- connexion **par le navigateur** (OAuth PKCE, sur ordinateur : MyChess ne voit
-  jamais le mot de passe) ou avec un **jeton personnel** (bouton « Créer un
-  jeton », droits `board:play bot:play challenge:read challenge:write msg:write`),
-  mémorisé comme le mot de passe FICS si on le demande ; ou sans compte pour
-  observer et consulter ;
-- **comptes mémorisés** (Lichess et FICS) : un bouton par compte pour se
-  connecter en un clic, « × » pour l'oublier (jeton ou mot de passe effacé) ;
-  le formulaire (jeton, mot de passe) reste replié derrière « Ajouter un
-  compte ». Les noms sont dans `profiles.txt`, les secrets dans le stockage
-  sécurisé ;
-- **Défis** reçus, filtrés comme les offres FICS (cadence, classée/amicale, Elo,
-  échecs classiques seuls, sans BOT) ; un clic accepte. Lichess ne publie pas
-  la liste de ses offres : on cherche un adversaire depuis « Créer » ;
-- **Créer** : recherche d'un adversaire (cadence, classée, couleur, Elo), défi à
-  un joueur, partie contre l'IA de Lichess (niveaux 1 à 8) ;
-- partie avec la Board API : pendules, premove, nulle, reprise, annulation,
-  abandon, revanche, réclamer la victoire si l'adversaire part, chat de partie ;
-- **En cours** : vos parties en cours (à reprendre) et Lichess TV à observer,
-  ou la partie d'un joueur ; **Historique** (50 dernières parties, chargées dans
-  l'analyse) et **Fiche** d'un joueur ; messages privés ; **Console** pour
-  appeler l'API (`GET /api/user/pseudo`, `POST /api/… a=1&b=2`) ;
-- « MyChess joue pour moi » : interdit sur un compte normal par Lichess, il
-  faut un **compte BOT** (Bot API). « Passer en BOT… » convertit un compte qui
-  n'a jamais joué (irréversible, deux clics) ; sur un compte BOT, MyChess joue.
+- login **through the browser** (OAuth PKCE, on desktop: MyChess never sees the
+  password) or with a **personal token** (« Créer un jeton » / Create a token
+  button, scopes `board:play bot:play challenge:read challenge:write msg:write`),
+  remembered like the FICS password if you ask for it; or without an account to
+  watch and browse;
+- **saved accounts** (Lichess and FICS): one button per account to log in with
+  one click, « × » to forget it (token or password erased); the form (token,
+  password) stays folded behind « Ajouter un compte » (Add an account). Names
+  are kept in `profiles.txt`, secrets in secure storage;
+- incoming **challenges**, filtered like FICS seeks (time control, rated/casual,
+  Elo, standard chess only, no BOTs); one click accepts. Lichess does not
+  publish its list of seeks: you look for an opponent from « Créer » (Create);
+- **Create**: look for an opponent (time control, rated, colour, Elo), challenge
+  a player, play against the Lichess AI (levels 1 to 8);
+- games through the Board API: clocks, premoves, draw, takeback, abort,
+  resignation, rematch, claim victory if the opponent leaves, game chat;
+- **Ongoing**: your ongoing games (to resume) and Lichess TV to watch, or a
+  player's game; **History** (last 50 games, loaded into the analysis) and a
+  player's **Profile**; private messages; **Console** to call the API
+  (`GET /api/user/username`, `POST /api/… a=1&b=2`);
+- « MyChess joue pour moi » (MyChess plays for me): not allowed on a regular
+  account by Lichess, it needs a **BOT account** (Bot API). « Passer en BOT… »
+  (Switch to BOT…) converts an account that has never played (irreversible, two
+  clicks); on a BOT account, MyChess plays.
 
-Pour développer sans réseau : `python3 tools/fake_lichess.py 8088` lance un faux
-Lichess ; `MYCHESS_LICHESS_URL=http://127.0.0.1:8088 MYCHESS_LICHESS_AUTO=lip_test`
-s'y connecte au démarrage (`MYCHESS_ONLINE_VIEW=create|games|history…` choisit la
-page). Le test `cargo test --bin mychess fake_server -- --ignored` joue une partie
-complète contre ce serveur (défi, coups, nulle, historique, TV, OAuth).
+To develop without a network: `python3 tools/fake_lichess.py 8088` starts a fake
+Lichess; `MYCHESS_LICHESS_URL=http://127.0.0.1:8088 MYCHESS_LICHESS_AUTO=lip_test`
+connects to it at startup (`MYCHESS_ONLINE_VIEW=create|games|history…` picks
+the page). The test `cargo test --bin mychess fake_server -- --ignored` plays a
+full game against this server (challenge, moves, draw, history, TV, OAuth).
 
-## Analyse de partie
+## Game review
 
-![Analyse](docs/review.png)
+![Analysis](docs/review.png)
 
-À la fin d'une partie (bouton **Analyser** de la carte de fin, ou **Analyser la
-partie** dans le panneau), choisissez le moteur d'analyse (**MyChess** ou
-**Stockfish 19**) et la profondeur (rapide, normale, approfondie). Chaque
-position est analysée en arrière-plan, puis :
+At the end of a game (**Analyser** button on the end-of-game card, or **Analyser
+la partie** in the panel), choose the analysis engine (**MyChess** or
+**Stockfish 19**) and the depth (quick, normal, deep). Each position is analysed
+in the background, then:
 
-- chaque joueur reçoit une **note de précision sur 100** : chaque coup est jugé
-  sur la chance de gain qu'il laisse échapper par rapport au meilleur coup
-  (méthode des sites d'échecs en ligne), une gaffe pesant plus qu'une moyenne ;
-- chaque coup reçoit une **classe** (Brillant, Meilleur coup, Excellent, Bon
-  coup, Théorie, Imprécision, Erreur, Occasion manquée, Gaffe), affichée sur
-  l'échiquier, avec le décompte par joueur ;
-- les erreurs sont **expliquées** (pièce laissée en prise, mat manqué ou
-  permis, matériel à gagner, réponse de l'adversaire) et le **meilleur coup**
-  est indiqué par une flèche verte ;
-- la courbe d'évaluation permet d'aller directement à un moment de la partie,
-  et « Erreur suivante » saute d'une erreur à l'autre.
+- each player gets an **accuracy score out of 100**: each move is judged on the
+  winning chances it gives away compared with the best move (the method used by
+  online chess sites), a blunder weighing more than an average;
+- each move gets a **class** (Brilliant, Best move, Excellent, Good, Book,
+  Inaccuracy, Mistake, Missed win, Blunder), shown on the board, with a count
+  per player;
+- errors are **explained** (piece left hanging, mate missed or allowed,
+  material to win, the opponent's reply) and the **best move** is shown with a
+  green arrow;
+- the evaluation graph jumps straight to any moment of the game, and « Erreur
+  suivante » (Next error) jumps from one error to the next.
 
-## Entraînement NNUE (sur ordinateur)
+## NNUE training (on desktop)
 
-MyChess peut apprendre sa propre évaluation, un petit réseau de neurones
-(NNUE : 768 entrées → 256 neurones → 1 sortie), en jouant contre lui-même sur
-votre ordinateur. Aucune donnée ni réseau de Stockfish n'est utilisé.
+MyChess can learn its own evaluation, a small neural network (NNUE: 768 inputs
+→ 256 neurons → 1 output), by playing against itself on your computer. No
+Stockfish data or network is used.
 
-![Entraînement](docs/training.png)
+![Training](docs/training.png)
 
-- Bouton **Entraînement NNUE…** : choisissez le nombre de threads, puis
-  **Démarrer**. L'entraînement continue quand l'écran est fermé et s'arrête
-  avec **Mettre en pause** ou en quittant l'application.
-- Le cycle : des parties contre lui-même (6000 nœuds par coup) jusqu'à
-  2 millions de nouvelles positions, puis un apprentissage (12 époques pour la
-  première génération, 4 ensuite) sur les 20 millions de positions les plus
-  récentes. Chaque apprentissage produit une nouvelle génération du réseau.
-  À partir de la génération 5, les parties sont jouées avec le réseau.
-- L'écran affiche les positions générées pendant la session, le total depuis
-  le début, la vitesse, la génération et la perte de validation.
-- Tout est gardé dans `Documents/MyChess/nnue` : `data.bin` (positions,
-  32 octets chacune), `checkpoint.bin` (poids et état de l'optimiseur),
-  `mychess.nnue` (dernier réseau), `generations/gen-NNNN.nnue`, `total.txt`
-  et `journal.txt`. On peut quitter et reprendre le lendemain sans rien perdre ;
-  un apprentissage interrompu recommence à la reprise.
-- Dans **Nouvelle partie → Configurer une série**, quand MyChess joue à pleine puissance (match
-  moteur contre moteur, ou le personnage le plus fort), **Évaluation de
-  MyChess** propose *Classique* ou *NNUE (génération N)*. Un nouveau réseau
-  terminé pendant que l'on joue est pris dès la partie suivante.
+- **Entraînement NNUE…** (NNUE training…) button: choose the number of threads,
+  then **Démarrer** (Start). Training keeps running when the window is closed
+  and stops with **Mettre en pause** (Pause) or when you quit the app.
+- The cycle: self-play games (6000 nodes per move) up to 2 million new
+  positions, then a training run (12 epochs for the first generation, 4 after
+  that) on the 20 million most recent positions. Each training run produces a
+  new generation of the network. From generation 5 on, games are played with
+  the network.
+- The screen shows the positions generated during the session, the total since
+  the start, the speed, the generation and the validation loss.
+- Everything is kept in `Documents/MyChess/nnue`: `data.bin` (positions,
+  32 bytes each), `checkpoint.bin` (weights and optimiser state),
+  `mychess.nnue` (latest network), `generations/gen-NNNN.nnue`, `total.txt`
+  and `journal.txt`. You can quit and resume the next day without losing
+  anything; an interrupted training run starts again on resume.
+- In **Nouvelle partie → Configurer une série** (New game → Set up a series),
+  when MyChess plays at full strength (engine vs engine match, or the strongest
+  character), **Évaluation de MyChess** (MyChess evaluation) offers *Classique*
+  (classic) or *NNUE (génération N)*. A new network finished while you play is
+  used from the next game on.
 
-Les premières générations jouent moins bien que l'évaluation classique (un
-réseau entraîné sur 333 000 positions perd toutes ses parties contre elle) : il
-faut en général plusieurs dizaines de millions de positions pour la dépasser.
+The first generations play worse than the classic evaluation (a network trained
+on 333,000 positions loses all its games against it): it usually takes several
+tens of millions of positions to surpass it.
 
-Les mêmes étapes existent en ligne de commande :
+The same steps are available from the command line:
 
 ```sh
 cargo run -p chess-engine --release --example datagen -- --out data.bin --positions 2000000 --threads 8
 cargo run -p chess-engine --release --example train -- --data data.bin --out mychess.nnue --checkpoint ckpt.bin
 ```
 
-Le moteur UCI accepte un réseau avec les options `EvalFile` et `UseNNUE`.
+The UCI engine accepts a network through the `EvalFile` and `UseNNUE` options.
 
-## Force du moteur
+## Engine strength
 
-Mesurée avec `engine/examples/match.rs` contre Stockfish 16 bridé
-(`UCI_LimitStrength`), 60 parties à 60 s + 0,6 s par coup, un thread :
+Measured with `engine/examples/match.rs` against a limited Stockfish 16
+(`UCI_LimitStrength`), 60 games at 60 s + 0.6 s per move, one thread:
 
-| Adversaire | Résultat | Elo estimé |
+| Opponent | Result | Estimated Elo |
 |---|---|---|
-| Stockfish 2400 | +51 =4 −5 (88 %) | ≈ 2750 |
-| Stockfish 2800 | +18 =8 −14 (55 %) | ≈ 2835 |
+| Stockfish 2400 | +51 =4 −5 (88%) | ≈ 2750 |
+| Stockfish 2800 | +18 =8 −14 (55%) | ≈ 2835 |
 
-Ces Elo sont ceux de l'échelle de Stockfish bridé, plus généreuse que l'Elo
-FIDE. Les personnages sont calibrés de la même façon (matchs de 32 parties).
+These Elo ratings are on the limited-Stockfish scale, which is more generous
+than FIDE Elo. The characters are calibrated the same way (32-game matches).
 
-Multi-thread (Lazy SMP), mesuré avec `THREADS=4 cargo run -p chess-engine
---release --example bench` sur 4 cœurs : 3,6 à 3,9 fois plus de positions par
-seconde et 1 à 3 coups de profondeur en plus à temps égal.
-En match (30 parties à 10 s + 0,1 s), 4 threads contre 1 : +15 =13 −2,
-soit environ **+160 Elo** (marge à 95 % : +75 à +270).
+Multi-threading (Lazy SMP), measured with `THREADS=4 cargo run -p chess-engine
+--release --example bench` on 4 cores: 3.6 to 3.9 times more positions per
+second and 1 to 3 extra plies of depth for the same time.
+In a match (30 games at 10 s + 0.1 s), 4 threads against 1: +15 =13 −2,
+about **+160 Elo** (95% margin: +75 to +270).
 
 ## Tests
 
@@ -327,107 +332,107 @@ soit environ **+160 Elo** (marge à 95 % : +75 à +270).
 cargo test -p chess-engine --release
 ```
 
-Les tests *perft* comparent le nombre de positions atteignables avec les valeurs
-de référence de [chessprogramming.org](https://www.chessprogramming.org/Perft_Results)
-(position initiale, « Kiwipete », positions 3, 4 et 5). Ils valident roque, prise
-en passant, promotions, clouages et échecs à la découverte d'un seul coup.
+The *perft* tests compare the number of reachable positions with the reference
+values from [chessprogramming.org](https://www.chessprogramming.org/Perft_Results)
+(start position, "Kiwipete", positions 3, 4 and 5). They validate castling,
+en passant, promotions, pins and discovered checks in one go.
 
 ## Android
 
-Le plus simple : la CI (agent Linux) construit l'APK à chaque push (artefact
-`mychess-android` de l'onglet *Actions*). Il cible Android 15 (SDK 35), sinon
-Google Play Protect bloque l'installation.
+The easiest way: the CI (Linux agent) builds the APK (`mychess-android`
+artifact in the *Actions* tab). It targets Android 15 (SDK 35); otherwise Google
+Play Protect blocks the installation.
 
-Pour le construire soi-même, avec le SDK Android (plateforme 35, build-tools 35)
-et le NDK installés, on utilise [cargo-quad-apk](https://github.com/not-fl3/cargo-quad-apk) :
+To build it yourself, with the Android SDK (platform 35, build-tools 35) and
+the NDK installed, use [cargo-quad-apk](https://github.com/not-fl3/cargo-quad-apk):
 
 ```bash
 rustup target add armv7-linux-androideabi aarch64-linux-android x86_64-linux-android
 cargo install --locked --git https://github.com/not-fl3/cargo-quad-apk
-export ANDROID_HOME=~/Android/Sdk          # chemin du SDK
-export NDK_HOME=$ANDROID_HOME/ndk/<version>  # chemin du NDK
+export ANDROID_HOME=~/Android/Sdk          # SDK path
+export NDK_HOME=$ANDROID_HOME/ndk/<version>  # NDK path
 export PATH=$ANDROID_HOME/build-tools/35.0.0:$PATH
 cargo quad-apk build --release
 ```
 
-L'APK est dans `target/android-artifacts/release/apk/`. Pour l'installer sur un
-téléphone branché en USB (mode développeur activé) :
+The APK is in `target/android-artifacts/release/apk/`. To install it on a phone
+connected over USB (developer mode enabled):
 
 ```bash
 adb install -r target/android-artifacts/release/apk/mychess.apk
 ```
 
-Le nom du paquet, le libellé, les versions d'Android et l'orientation (portrait)
-se règlent dans `[package.metadata.android]` du `Cargo.toml`. Pour publier sur le
-Play Store il faudra signer l'APK avec votre propre clé.
+The package name, label, Android versions and orientation (portrait) are set in
+`[package.metadata.android]` in `Cargo.toml`. To publish on the Play Store you
+will need to sign the APK with your own key.
 
 ## iOS
 
-La compilation iOS demande un **Mac avec Xcode** (et les outils en ligne de commande :
+Building for iOS requires a **Mac with Xcode** (and the command line tools:
 `xcode-select --install`).
 
-### Simulateur
+### Simulator
 
-1. Ouvrez un simulateur : `open -a Simulator`.
-2. Lancez :
+1. Open a simulator: `open -a Simulator`.
+2. Run:
 
    ```bash
    ./ios/build_ios.sh sim
    ```
 
-   Le script ajoute la cible Rust, compile, crée `ios/build/MyChess.app`,
-   l'installe sur le simulateur démarré et lance l'app.
+   The script adds the Rust target, compiles, creates `ios/build/MyChess.app`,
+   installs it on the booted simulator and launches the app.
 
-### iPhone / iPad réel
+### Real iPhone / iPad
 
-1. Il faut un compte Apple Developer (le compte gratuit suffit pour tester sur son
-   propre appareil, avec un profil valable 7 jours).
-2. Dans Xcode, créez un projet vide avec l'identifiant `com.claziosi.mychess` et
-   lancez-le une fois sur l'appareil : Xcode génère le profil de provisionnement.
-   Copiez ce fichier en `ios/embedded.mobileprovision` (on le trouve dans
+1. You need an Apple Developer account (the free account is enough to test on
+   your own device, with a profile valid for 7 days).
+2. In Xcode, create an empty project with the identifier `com.claziosi.mychess`
+   and run it once on the device: Xcode generates the provisioning profile.
+   Copy that file to `ios/embedded.mobileprovision` (it is in
    `~/Library/Developer/Xcode/UserData/Provisioning Profiles/`).
-3. Trouvez votre identité de signature : `security find-identity -v -p codesigning`.
-4. Compilez et signez :
+3. Find your signing identity: `security find-identity -v -p codesigning`.
+4. Build and sign:
 
    ```bash
-   IOS_SIGN_IDENTITY="Apple Development: Votre Nom (TEAMID)" ./ios/build_ios.sh device
+   IOS_SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" ./ios/build_ios.sh device
    ```
 
-5. Installez avec [ios-deploy](https://github.com/ios-control/ios-deploy)
-   (`brew install ios-deploy`) : `ios-deploy --bundle ios/build/MyChess.app`.
+5. Install with [ios-deploy](https://github.com/ios-control/ios-deploy)
+   (`brew install ios-deploy`): `ios-deploy --bundle ios/build/MyChess.app`.
 
-Pour l'App Store, il faudra aussi des icônes et passer par Xcode/Transporter.
+For the App Store, you will also need icons and to go through Xcode/Transporter.
 
-## Intégration continue
+## Continuous integration
 
-`.github/workflows/ci.yml` n'utilise aucun runner hébergé par GitHub, seulement
-des agents auto-hébergés :
+`.github/workflows/ci.yml` uses no GitHub-hosted runners, only self-hosted
+agents:
 
-- **agent Linux** (`self-hosted`, `Linux`) : format + clippy + tests du moteur,
-  build Linux, build Windows (compilation croisée MinGW, `x86_64-pc-windows-gnu`)
-  et APK Android (SDK 35, NDK, cargo-quad-apk). `ci/selfhosted-linux-deps.sh`
-  installe les paquets manquants (il faut être root ou avoir `sudo` sans mot de passe) ;
-- **agent macOS** (`self-hosted`, `macOS`, Xcode installé) : `MyChess.app`
-  universelle pour macOS et app iOS (appareil sans signature + simulateur), via
-  `ci/apple-package.sh`.
+- **Linux agent** (`self-hosted`, `Linux`): format + clippy + engine tests,
+  Linux build, Windows build (MinGW cross-compilation, `x86_64-pc-windows-gnu`)
+  and Android APK (SDK 35, NDK, cargo-quad-apk). `ci/selfhosted-linux-deps.sh`
+  installs missing packages (requires root or passwordless `sudo`);
+- **macOS agent** (`self-hosted`, `macOS`, Xcode installed): universal
+  `MyChess.app` for macOS and the iOS app (unsigned device build + simulator),
+  via `ci/apple-package.sh`.
 
-Elle ne démarre **qu'à la main** (*Actions > CI > Run workflow*, ou l'API
-`workflow_dispatch`), jamais sur un push, un tag ou une pull request. Le choix
-`platforms` vaut `toutes`, `macos` ou `windows` ; chaque exécution publie une
-*release* GitHub avec un fichier par plate-forme construite.
+It only starts **manually** (*Actions > CI > Run workflow*, or the
+`workflow_dispatch` API), never on a push, a tag or a pull request. The
+`platforms` input is `toutes` (all), `macos` or `windows`; each run publishes a
+GitHub *release* with one file per platform built.
 
-## Crédits
+## Credits
 
-- Pièces « Classiques » (fantasy) et « Modernes » (spatial) : Maurizio Monge,
-  [chess-art](https://github.com/maurimo/chess-art), licence MIT
-  (`assets/pieces/LICENSE-MIT-Maurizio-Monge.txt`). Couleurs retouchées en ivoire et ébène.
-- Pièces « Staunton » : jeu Chessnut d'Alexis Luengas,
-  [chessnut-pieces](https://github.com/LexLuengas/chessnut-pieces), licence Apache 2.0
-  (`assets/pieces/LICENSE-Apache-2.0-Chessnut.txt`). Modification : blancs teintés ivoire.
-- Icônes de la barre d'outils : dessinées par le programme (`src/icons.rs`).
-- Protocole Timeseal de FICS (clé publique d'Henrik Gram) : réimplémenté à partir de
-  sa description ; mot de passe via la bibliothèque [keyring](https://crates.io/crates/keyring)
-  (MIT ou Apache 2.0).
-- Polices [Cinzel](https://fonts.google.com/specimen/Cinzel) (Natanael Gama) et
-  [Lato](https://fonts.google.com/specimen/Lato) (Łukasz Dziedzic) : SIL Open Font License
+- "Classic" (fantasy) and "Modern" (spatial) pieces: Maurizio Monge,
+  [chess-art](https://github.com/maurimo/chess-art), MIT licence
+  (`assets/pieces/LICENSE-MIT-Maurizio-Monge.txt`). Colours retouched to ivory and ebony.
+- "Staunton" pieces: Chessnut set by Alexis Luengas,
+  [chessnut-pieces](https://github.com/LexLuengas/chessnut-pieces), Apache 2.0 licence
+  (`assets/pieces/LICENSE-Apache-2.0-Chessnut.txt`). Modification: white pieces tinted ivory.
+- Toolbar icons: drawn by the program (`src/icons.rs`).
+- FICS Timeseal protocol (Henrik Gram's public key): reimplemented from its
+  description; password storage through the [keyring](https://crates.io/crates/keyring)
+  library (MIT or Apache 2.0).
+- Fonts [Cinzel](https://fonts.google.com/specimen/Cinzel) (Natanael Gama) and
+  [Lato](https://fonts.google.com/specimen/Lato) (Łukasz Dziedzic): SIL Open Font License
   (`assets/fonts/`).
