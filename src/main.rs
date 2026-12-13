@@ -14,6 +14,7 @@ mod credentials;
 mod external;
 mod fics;
 mod icons;
+mod layout;
 mod lichess;
 mod online;
 mod online_ui;
@@ -34,6 +35,7 @@ use chess_engine::{
 };
 use clock::{format_time, Clock, TimeControl, TIME_CONTROLS};
 use external::{ExtStats, Score, SfStrength, SharedEngine, Source, UciEngine};
+use layout::Layout;
 use macroquad::prelude::*;
 use opponents::OPPONENTS;
 use panel::Tab;
@@ -108,6 +110,7 @@ enum Action {
     SetFlipped(bool),
     /// Render resolution, in thousandths of the screen's optimal one.
     SetResolution(u16),
+    SetFullscreen(bool),
     /// Resigns the game in progress and opens its analysis.
     ResignAndReview,
     /// Online play (FICS).
@@ -293,6 +296,7 @@ struct App {
     /// Render resolution in thousandths of the optimal one (1000 = one
     /// drawing unit per real pixel of the screen).
     resolution: u16,
+    fullscreen: bool,
     /// Online play on FICS.
     online: online::Online,
     /// Changes when a new game starts (a new file for the automatic save).
@@ -348,157 +352,9 @@ struct Gfx {
     fonts: Fonts,
     art: PieceArt,
     portraits: Portraits,
-    board: Option<(u32, u32, BoardTheme, Texture2D)>,
-    /// Board size asked for while the window is being resized, and since when.
-    board_pending: Option<(u32, u32, f64)>,
-    backdrop: Option<(u32, u32, Texture2D)>,
-}
-
-impl Gfx {
-    fn board(&mut self, sq: u32, border: u32, theme: BoardTheme) -> &Texture2D {
-        let now = get_time();
-        let (same_size, same_theme) = match &self.board {
-            Some((s, b, t, _)) => (*s == sq && *b == border, *t == theme),
-            None => (false, false),
-        };
-        if same_size {
-            self.board_pending = None;
-        }
-        // A large board takes a moment to generate (even more at the
-        // screen's optimal resolution): while the window is being resized,
-        // the previous texture is stretched and the new one is made once the
-        // size has settled.
-        let settled = match self.board_pending {
-            Some((s, b, since)) if s == sq && b == border => now - since > 0.15,
-            _ => {
-                if !same_size {
-                    self.board_pending = Some((sq, border, now));
-                }
-                false
-            }
-        };
-        if !same_theme || (!same_size && settled) {
-            self.board = Some((sq, border, theme, wood::board_texture(sq, border, theme)));
-            self.board_pending = None;
-        }
-        &self.board.as_ref().unwrap().3
-    }
-
-    fn backdrop(&mut self, w: u32, h: u32) -> &Texture2D {
-        let stale = self
-            .backdrop
-            .as_ref()
-            .is_none_or(|(bw, bh, _)| *bw != w || *bh != h);
-        if stale {
-            self.backdrop = Some((w, h, wood::backdrop_texture(w, h)));
-        }
-        &self.backdrop.as_ref().unwrap().2
-    }
-}
-
-/// Screen geometry computed every frame (handles rotation and resizing).
-#[derive(Clone, Copy)]
-struct Layout {
-    portrait: bool,
-    /// Top-left of the 8x8 playing area.
-    board_x: f32,
-    board_y: f32,
-    sq: f32,
-    border: f32,
-    /// Base text size.
-    unit: f32,
-    /// Landscape: side panel. Portrait: area below the board.
-    panel: Rect,
-    /// Player strips (top = opponent side of the board).
-    top_strip: Rect,
-    bottom_strip: Rect,
-}
-
-impl Layout {
-    fn compute() -> Layout {
-        let (w, h) = (sw(), sh());
-        let m = (w.min(h) * 0.025).max(pt(8.0));
-        if w > h * 1.1 {
-            // Landscape: players above and below the board on the left, the
-            // panel with its toolbar on the right.
-            let panel_w = (w * 0.34).clamp(pt(300.0), pt(600.0));
-            let unit = (panel_w / 22.0).clamp(pt(12.0), pt(22.0)).round();
-            let strip_h = (unit * 2.9).min(h * 0.075).round();
-            let gap = (m * 0.4).round();
-            let avail_w = w - panel_w - 3.0 * m;
-            let avail_h = h - 2.0 * m - 2.0 * (strip_h + gap);
-            let total = avail_w.min(avail_h);
-            let sq = (total / (8.0 + 2.0 * 0.42)).floor();
-            let border = (sq * 0.42).floor();
-            let size = 8.0 * sq + 2.0 * border;
-            let bx = (m + (avail_w - size) / 2.0).floor();
-            let column = size + 2.0 * (strip_h + gap);
-            let top = ((h - column) / 2.0).floor();
-            let by = top + strip_h + gap;
-            let panel = Rect::new(w - panel_w - m, m, panel_w, h - 2.0 * m);
-            Layout {
-                portrait: false,
-                board_x: bx + border,
-                board_y: by + border,
-                sq,
-                border,
-                unit,
-                panel,
-                top_strip: Rect::new(bx, top, size, strip_h),
-                bottom_strip: Rect::new(bx, by + size + gap, size, strip_h),
-            }
-        } else {
-            // Portrait (phones): strips above/below the board, panel underneath.
-            let unit = (w.min(h * 0.6) / 24.0).clamp(pt(13.0), pt(34.0)).round();
-            let strip_h = unit * 2.6;
-            let safe_top = m * 2.5; // room for status bars / notches
-            let below = panel::PORTRAIT_PANEL_UNITS * unit;
-            let gap = m * 0.6;
-            let avail_w = w - 2.0 * m;
-            let avail_h = h - safe_top - 2.0 * strip_h - below - 4.0 * gap - m;
-            let total = avail_w.min(avail_h);
-            let sq = (total / (8.0 + 2.0 * 0.42)).floor();
-            let border = (sq * 0.42).floor();
-            let size = 8.0 * sq + 2.0 * border;
-            // Center the whole column vertically in the remaining space.
-            let content = 2.0 * strip_h + size + below + 3.0 * gap;
-            let top = (safe_top + (h - safe_top - m - content) * 0.45)
-                .max(safe_top)
-                .floor();
-            let bx = ((w - size) / 2.0).floor();
-            let by = (top + strip_h + gap).floor();
-            let top_strip = Rect::new(bx, top, size, strip_h);
-            let bottom_strip = Rect::new(bx, by + size + gap, size, strip_h);
-            let py = bottom_strip.y + strip_h + gap;
-            // The panel may be wider than the board on narrow-ish screens.
-            let pw = size.max((w - 2.0 * m).min(unit * 30.0));
-            let panel = Rect::new(((w - pw) / 2.0).floor(), py, pw, below);
-            Layout {
-                portrait: true,
-                board_x: bx + border,
-                board_y: by + border,
-                sq,
-                border,
-                unit,
-                panel,
-                top_strip,
-                bottom_strip,
-            }
-        }
-    }
-
-    fn board_rect(&self) -> Rect {
-        Rect::new(
-            self.board_x - self.border,
-            self.board_y - self.border,
-            8.0 * self.sq + 2.0 * self.border,
-            8.0 * self.sq + 2.0 * self.border,
-        )
-    }
-
-    fn play_area(&self) -> Rect {
-        Rect::new(self.board_x, self.board_y, 8.0 * self.sq, 8.0 * self.sq)
-    }
+    board: wood::BoardCache,
+    backdrop: Texture2D,
+    logo: Texture2D,
 }
 
 fn side_name(s: Side) -> &'static str {
@@ -635,6 +491,7 @@ impl App {
             board_theme: BoardTheme::Walnut,
             move_scroll: None,
             resolution: 1000,
+            fullscreen: prefs::initial_fullscreen(),
             online: online::Online::new(),
             game_serial: 0,
             autosave: None,
@@ -719,6 +576,7 @@ impl App {
         self.mode = Mode::VsComputer;
         self.series = Series::new(s.length);
         self.new_game();
+        self.tab = Tab::Game;
     }
 
     /// Next game of the series: same opponent, colors swapped.
@@ -1203,6 +1061,18 @@ impl App {
             Action::SetBoard(b) => self.board_theme = b,
             Action::SetFlipped(f) => self.flipped = f,
             Action::SetResolution(r) => self.resolution = r,
+            Action::SetFullscreen(on) => {
+                // Honour an explicit choice even if macOS's green window
+                // control changed the mode independently of our preferences.
+                set_fullscreen(on);
+                // On Windows the backend restores the frame but keeps the
+                // fullscreen dimensions. Leave room for the taskbar and title.
+                #[cfg(target_os = "windows")]
+                if self.fullscreen && !on {
+                    request_new_screen_size(screen_width() * 0.85, screen_height() * 0.85);
+                }
+                self.fullscreen = on;
+            }
             Action::ViewStart => {
                 self.replay = None;
                 self.set_view(0)
@@ -1646,10 +1516,10 @@ impl App {
         let br = l.board_rect();
         soft_shadow(br, l.sq * 0.08, l.sq * 0.35, vec2(0.0, l.sq * 0.12), 0.55);
         let tex = gfx
-            .board(l.sq as u32, l.border as u32, self.board_theme)
-            .clone();
+            .board
+            .texture(l.sq as u32, l.border as u32, self.board_theme);
         draw_texture_ex(
-            &tex,
+            tex,
             br.x,
             br.y,
             WHITE,
@@ -1660,7 +1530,8 @@ impl App {
         );
 
         // Coordinates engraved in the frame.
-        let fsize = (l.border * 0.52).round().max(pt(10.0));
+        let fsize = (l.border * 0.60).min(l.unit * 0.88).round().max(1.0);
+        let font = &gfx.fonts.regular;
         let coord = Color::new(0.95, 0.84, 0.62, 0.92);
         for i in 0..8u8 {
             let (file, rank) = if self.flipped { (7 - i, i) } else { (i, 7 - i) };
@@ -1668,12 +1539,12 @@ impl App {
             let r = ((b'1' + rank) as char).to_string();
             let cx = l.board_x + (i as f32 + 0.5) * l.sq;
             let cy = l.board_y + (i as f32 + 0.5) * l.sq;
-            let fw = text_width(&f, &gfx.fonts.bold, fsize);
+            let fw = text_width(&f, font, fsize);
             let below = Rect::new(cx - fw / 2.0, l.board_y + 8.0 * l.sq, fw, l.border);
-            text_in(&f, below, &gfx.fonts.bold, fsize, coord, false);
-            let rw = text_width(&r, &gfx.fonts.bold, fsize);
+            text_in(&f, below, font, fsize, coord, false);
+            let rw = text_width(&r, font, fsize);
             let left = Rect::new(br.x + (l.border - rw) / 2.0, cy - l.sq / 2.0, rw, l.sq);
-            text_in(&r, left, &gfx.fonts.bold, fsize, coord, false);
+            text_in(&r, left, font, fsize, coord, false);
         }
 
         // Square highlights.
@@ -2022,8 +1893,7 @@ impl App {
     }
 
     /// Engine statistics table (landscape panel): one row per engine.
-    fn draw_stats(&self, r: Rect, l: &Layout, gfx: &Gfx) {
-        let u = l.unit;
+    fn draw_stats(&self, r: Rect, u: f32, gfx: &Gfx) {
         let mut rows: Vec<(String, Option<ThinkStats>)> = Vec::new();
         if self.autoplay {
             let name = match (&self.nnue, self.use_nnue) {
@@ -2106,10 +1976,11 @@ impl App {
     }
 
     fn draw_strip(&self, r: Rect, side: Side, l: &Layout, gfx: &mut Gfx) {
-        let active = !self.is_over() && self.game.side_to_move() == side;
-        rounded_rect(r, r.h * 0.22, CARD_BG);
+        let active = !self.is_over() && self.shown_position().side_to_move() == side;
+        rounded_rect(r, r.h * 0.20, PANEL_BG);
         if active {
-            rounded_outline(r, r.h * 0.22, 1.5, BRASS_SOFT);
+            rounded_rect(r, r.h * 0.20, SELECTED);
+            rounded_outline(r, r.h * 0.20, (l.unit * 0.06).max(1.0), BRASS_SOFT);
         }
         let pad = r.h * 0.16;
         // Avatar: a king of that color on a round wooden medallion.
@@ -2122,7 +1993,7 @@ impl App {
             if side == Side::White {
                 Color::new(0.80, 0.66, 0.46, 1.0)
             } else {
-                Color::new(0.30, 0.19, 0.11, 1.0)
+                Color::new(0.55, 0.60, 0.56, 1.0)
             },
         );
         let portrait = match (self.mode, self.rival) {
@@ -2145,163 +2016,107 @@ impl App {
             if active { BRASS } else { BRASS_SOFT },
         );
 
-        // Clock on the right of the name row; the details line below then
-        // has the whole width.
-        let mut x = r.x + r.w - pad;
-        let clocked = self.clock.is_some();
-        if let Some(c) = &self.clock {
-            let now = get_time();
-            let left = c.remaining(side, now);
-            let t = format_time(left);
-            let ch = (r.h * 0.44).round();
-            let csize = (ch * 0.72).round();
-            let cw = text_width("00:00.0", &gfx.fonts.bold, csize).max(text_width(
-                &t,
+        // Lay out the clock and the score from the right, before measuring
+        // either text line. The clock keeps its width when tenths appear.
+        let mut x = r.right() - pad;
+        if let Some(clock) = &self.clock {
+            let left = clock.remaining(side, get_time());
+            let time = format_time(left);
+            let fs = (r.h * 0.42).round();
+            let width = text_width("0:00:00", &gfx.fonts.bold, fs).max(text_width(
+                &time,
                 &gfx.fonts.bold,
-                csize,
-            )) + pad * 1.6;
-            let cr = Rect::new(x - cw, r.y + pad * 0.8, cw, ch);
-            let running = c.is_running(side) && !self.is_over();
-            let low = left < 20.0;
-            let bg = match (running, low) {
-                (true, true) => Color::new(0.70, 0.16, 0.12, 1.0),
-                (true, false) => Color::new(0.93, 0.88, 0.78, 1.0),
-                _ => Color::new(0.0, 0.0, 0.0, 0.30),
+                fs,
+            )) + 2.0 * pad;
+            let cr = Rect::new(x - width, r.y + pad, width, r.h - 2.0 * pad);
+            let (bg, fg) = match (clock.is_running(side) && !self.is_over(), left < 20.0) {
+                (true, true) => (Color::new(0.70, 0.16, 0.12, 1.0), IVORY),
+                (true, false) => (IVORY, INK),
+                _ => (INK, MUTED),
             };
-            rounded_rect(cr, ch * 0.2, bg);
-            let fg = match (running, low) {
-                (true, false) => Color::new(0.12, 0.08, 0.04, 1.0),
-                (true, true) => IVORY,
-                _ => MUTED,
-            };
-            text_in(&t, cr, &gfx.fonts.bold, csize, fg, true);
+            rounded_rect(cr, cr.h * 0.22, bg);
+            text_in(&time, cr, &gfx.fonts.bold, fs, fg, true);
             x = cr.x - pad;
         }
-
-        // Name and details.
-        let (name, sub) = self.player_label(side);
-        let tx = r.x + pad * 2.0 + av;
-        let name_w_max = (x - tx - pad).max(l.unit * 3.0);
-        let name_size = fit_size(&name, &gfx.fonts.bold, (l.unit * 1.05).round(), name_w_max)
-            .max((l.unit * 0.85).round());
-        let name = ellipsize(&name, &gfx.fonts.bold, name_size, name_w_max);
-        let (name_y, sub_y) = if clocked { (0.42, 0.82) } else { (0.45, 0.78) };
-        text(
-            &name,
-            tx,
-            r.y + r.h * name_y,
-            &gfx.fonts.bold,
-            name_size,
-            if active { BRASS } else { IVORY },
-        );
-        let sub_size = (l.unit * 0.78).round();
-        let sub_w_max = if clocked {
-            r.x + r.w - pad - tx
-        } else {
-            name_w_max
-        };
-        let sub_fit = fit_size(&sub, &gfx.fonts.regular, sub_size, sub_w_max).max(sub_size * 0.82);
-        let sub = ellipsize(&sub, &gfx.fonts.regular, sub_fit, sub_w_max);
-        text(
-            &sub,
-            tx,
-            r.y + r.h * sub_y,
-            &gfx.fonts.regular,
-            sub_fit,
-            MUTED,
-        );
-
-        // Captured pieces, with the material balance: on the name row when
-        // there is a clock, else on the right of the strip.
         let (caps, diff) = self.captured(side.opposite());
-        let (icon, row_mid) = if clocked {
-            ((r.h * 0.34).round(), r.y + pad * 0.8 + r.h * 0.22)
-        } else {
-            ((r.h * 0.56).round(), r.y + r.h / 2.0)
-        };
         if diff > 0 {
             let t = format!("+{diff}");
-            let w = text_width(&t, &gfx.fonts.bold, sub_size);
-            x -= w;
-            text(
-                &t,
-                x,
-                row_mid + sub_size * 0.35,
-                &gfx.fonts.bold,
-                sub_size,
-                MUTED,
-            );
-            x -= pad * 0.6;
+            let fs = l.unit * 0.85;
+            let w = text_width(&t, &gfx.fonts.bold, fs);
+            let score = Rect::new(x - w, r.y, w, r.h);
+            text_in(&t, score, &gfx.fonts.bold, fs, BRASS, true);
+            x = score.x - pad;
         }
-        let name_w = if clocked {
-            text_width(&name, &gfx.fonts.bold, name_size)
-        } else {
-            text_width(&name, &gfx.fonts.bold, name_size).max(text_width(
-                &sub,
-                &gfx.fonts.regular,
-                sub_fit,
-            ))
-        };
-        let min_x = tx + name_w + pad;
-        // Same pieces overlap; a small gap separates different kinds. The
-        // spacing shrinks if many pieces were taken.
-        let avail = (x - min_x).max(0.0);
-        let kinds_changes = caps.windows(2).filter(|w| w[0] != w[1]).count() as f32;
-        let n = caps.len() as f32;
-        let natural = icon + (n - 1.0).max(0.0) * icon * 0.42 + kinds_changes * icon * 0.22;
-        if clocked && natural > avail {
-            return; // no room beside the clock: the balance above is enough
-        }
-        let k = if natural > avail && n > 1.0 {
-            ((avail - icon) / (natural - icon)).max(0.3)
-        } else {
-            1.0
-        };
-        let (overlap, group_gap) = (icon * 0.42 * k, icon * 0.22 * k);
-        let mut offsets = Vec::with_capacity(caps.len());
-        let mut cursor = 0.0;
-        for (i, kind) in caps.iter().enumerate() {
-            if i > 0 {
-                cursor += overlap + if caps[i - 1] != *kind { group_gap } else { 0.0 };
+
+        // Captures share at most half the remaining width. Group identical
+        // pieces more tightly before shrinking them on a narrow phone.
+        let tx = r.x + pad * 2.0 + av;
+        let room = (x - tx - pad).max(0.0);
+        let budget = (room - l.unit * 7.0).clamp(0.0, room * 0.5);
+        let changes = caps.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        let steps = caps.len().saturating_sub(1) as f32 + changes as f32 * 0.55;
+        let icon = (r.h * 0.5).min(budget / (1.0 + 0.24 * steps)).floor();
+        if !caps.is_empty() && icon >= l.unit * 0.7 {
+            let step = (icon * 0.43).min((budget - icon) / steps.max(1.0));
+            let width = steps * step + icon;
+            x -= width;
+            let y = (r.center().y - icon * 0.5).round();
+            if side.opposite() == Side::Black {
+                let backing = Rect::new(
+                    x - pad * 0.4,
+                    y - pad * 0.2,
+                    width + pad * 0.8,
+                    icon + pad * 0.4,
+                );
+                rounded_rect(backing, pad * 0.75, Color::new(0.93, 0.88, 0.77, 0.52));
             }
-            offsets.push(cursor);
-        }
-        let start = (x - (cursor + icon)).max(min_x);
-        let dark = side.opposite() == Side::Black;
-        for (kind, off) in caps.iter().zip(&offsets) {
-            let ix = (start + off).round();
-            let iy = (row_mid - icon / 2.0).round();
-            let p = Piece::new(side.opposite(), *kind);
-            let tex = gfx
-                .art
-                .texture(self.piece_set, p.color, p.kind, icon)
-                .clone();
-            if dark {
-                // A faint light halo keeps dark pieces readable on the dark card.
-                let g = icon * 1.12;
-                let d = (g - icon) / 2.0;
+            let mut cursor = x;
+            for (i, &kind) in caps.iter().enumerate() {
+                if i > 0 {
+                    cursor += if kind == caps[i - 1] {
+                        step
+                    } else {
+                        step * 1.55
+                    };
+                }
+                let tex = gfx.art.texture(self.piece_set, side.opposite(), kind, icon);
                 draw_texture_ex(
-                    &tex,
-                    ix - d,
-                    iy - d,
-                    Color::new(0.95, 0.85, 0.65, 0.25),
+                    tex,
+                    cursor.round(),
+                    y,
+                    WHITE,
                     DrawTextureParams {
-                        dest_size: Some(vec2(g, g)),
+                        dest_size: Some(vec2(icon, icon)),
                         ..Default::default()
                     },
                 );
             }
-            draw_texture_ex(
-                &tex,
-                ix,
-                iy,
-                WHITE,
-                DrawTextureParams {
-                    dest_size: Some(vec2(icon, icon)),
-                    ..Default::default()
-                },
-            );
+            x -= pad;
         }
+
+        let (name, sub) = self.player_label(side);
+        let room = x - tx;
+        let name_font = gfx.fonts.label(active);
+        let name_size = fit_size(&name, name_font, l.unit, room).max(l.unit * 0.85);
+        let name = ellipsize(&name, name_font, name_size, room);
+        text(
+            &name,
+            tx,
+            r.y + r.h * 0.44,
+            name_font,
+            name_size,
+            if active { BRASS } else { IVORY },
+        );
+        let sub_size = fit_size(&sub, &gfx.fonts.regular, l.unit * 0.78, room).max(l.unit * 0.68);
+        let sub = ellipsize(&sub, &gfx.fonts.regular, sub_size, room);
+        text(
+            &sub,
+            tx,
+            r.y + r.h * 0.81,
+            &gfx.fonts.regular,
+            sub_size,
+            MUTED,
+        );
     }
 
     // ----- drawing: overlays ---------------------------------------------------
@@ -2332,7 +2147,7 @@ impl App {
             size + gap * 4.0 + l.unit * 2.0,
         );
         soft_shadow(card, l.unit, l.unit * 1.5, vec2(0.0, l.unit * 0.5), 0.6);
-        rounded_rect(card, l.unit * 0.8, Color::new(0.12, 0.09, 0.07, 0.97));
+        rounded_rect(card, l.unit * 0.8, PANEL_BG);
         rounded_outline(card, l.unit * 0.8, 1.0, BRASS_SOFT);
         text_in(
             "Promotion",
@@ -2394,9 +2209,14 @@ impl App {
         draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
         let m = (w.min(h) * 0.03).max(pt(8.0));
         let pw = (w - 2.0 * m).min(u * 70.0);
-        let panel = Rect::new((w - pw) / 2.0, m, pw, h - 2.0 * m);
+        let ph = if DESKTOP && !l.portrait {
+            (h - 2.0 * m).min(u * 44.0)
+        } else {
+            h - 2.0 * m
+        };
+        let panel = Rect::new((w - pw) / 2.0, (h - ph) / 2.0, pw, ph);
         soft_shadow(panel, u, u * 1.5, vec2(0.0, u * 0.5), 0.6);
-        rounded_rect(panel, u * 0.8, Color::new(0.11, 0.085, 0.065, 0.97));
+        rounded_rect(panel, u * 0.8, PANEL_BG);
         rounded_outline(panel, u * 0.8, 1.0, BRASS_SOFT);
 
         let title = if s.step == 0 {
@@ -2404,7 +2224,7 @@ impl App {
         } else {
             "Votre série"
         };
-        let tsize = fit_size(title, &gfx.fonts.title, u * 1.7, panel.w - u * 6.0);
+        let tsize = fit_size(title, &gfx.fonts.title, u * 1.5, panel.w - u * 6.0);
         text_in(
             title,
             Rect::new(
@@ -2456,7 +2276,6 @@ impl App {
     fn setup_rivals(&mut self, s: &mut Setup, grid: Rect, l: &Layout, gfx: &mut Gfx) {
         let u = l.unit;
         let mouse = mouse();
-        let released = is_mouse_button_released(MouseButton::Left);
         let count = OPPONENTS.len() + usize::from(external::POSSIBLE);
         let cols = if grid.w > u * 44.0 { 2 } else { 1 };
         let rows = count.div_ceil(cols);
@@ -2541,8 +2360,9 @@ impl App {
             let tw = r.x + r.w - pad - tx;
             let nsize = (u * 1.0).min(ch * 0.24).round();
             let ssize = (u * 0.8).min(ch * 0.19).round();
-            let elo_w = text_width(&elo, &gfx.fonts.bold, ssize);
-            let name_size = fit_size(name, &gfx.fonts.bold, nsize, tw - elo_w - pad);
+            let elo_w = text_width(&elo, &gfx.fonts.regular, ssize);
+            let name_font = gfx.fonts.label(chosen);
+            let name_size = fit_size(name, name_font, nsize, tw - elo_w - pad);
             let lines_h = if ch > u * 4.6 { 3.0 } else { 2.0 };
             let top = r.y + (ch - (nsize + ssize * 1.35 * (lines_h - 1.0))) / 2.0;
             let y = top + nsize * 0.8;
@@ -2550,7 +2370,7 @@ impl App {
                 name,
                 tx,
                 y,
-                &gfx.fonts.bold,
+                name_font,
                 name_size,
                 if chosen { BRASS } else { IVORY },
             );
@@ -2558,7 +2378,7 @@ impl App {
                 &elo,
                 r.x + r.w - pad - elo_w,
                 y,
-                &gfx.fonts.bold,
+                &gfx.fonts.regular,
                 ssize,
                 BRASS,
             );
@@ -2593,7 +2413,7 @@ impl App {
                     text(&line, tx, by, &gfx.fonts.regular, ssize * 0.92, color);
                 }
             }
-            if hover && released {
+            if clicked_in(r) {
                 if is_sf {
                     // Look again: the player may just have put it in place.
                     self.stockfish_source = external::find_stockfish();
@@ -2622,7 +2442,16 @@ impl App {
 
     /// Setup step 1: options of the series. Returns true on "Commencer".
     fn setup_options(&mut self, s: &mut Setup, body: Rect, l: &Layout, gfx: &mut Gfx) -> bool {
-        let u = l.unit;
+        // A narrow panel can need two strength rows, three time-control
+        // rows and both custom steppers. Keep the footer clear in that case.
+        let compact = body.w < l.unit * 44.0;
+        let u = if compact {
+            l.unit.min(body.h / 43.0).min(body.w / 23.0)
+        } else {
+            l.unit
+        };
+        let gap = u * if compact { 0.32 } else { 0.50 };
+        let section_gap = u * if compact { 0.55 } else { 0.90 };
         let mut y = body.y;
         // Opponent reminder, with a way back to the list.
         let head = Rect::new(body.x, y, body.w, u * 3.4);
@@ -2696,24 +2525,22 @@ impl App {
         let chip_h = u * 2.0;
         let fs = u * 0.85;
         let font = &gfx.fonts.regular;
-        let chip_w = |label: &str| (text_width(label, font, fs) + u * 1.6).max(u * 3.2);
-        let section = |y: &mut f32, label: &str, hint: &str| {
-            text(label, body.x, *y + u * 0.9, &gfx.fonts.bold, u * 0.9, BRASS);
-            if !hint.is_empty() {
-                let lw = text_width(label, &gfx.fonts.bold, u * 0.9);
-                let hs = fit_size(hint, font, u * 0.75, body.w - lw - u);
-                text(hint, body.x + lw + u * 0.6, *y + u * 0.9, font, hs, MUTED);
-            }
-            *y += u * 1.4;
-        };
-        // The same, for a column of the body.
+        let padding = u * if compact { 1.1 } else { 1.6 };
+        let chip_w = |label: &str| (text_width(label, font, fs) + padding).max(u * 3.2);
         let section_in = |y: f32, x: f32, w: f32, label: &str, hint: &str| {
-            text(label, x, y + u * 0.9, &gfx.fonts.bold, u * 0.9, BRASS);
+            let fs = fit_size(label, &gfx.fonts.bold, u * 0.9, w);
+            text(label, x, y + u * 0.9, &gfx.fonts.bold, fs, BRASS);
             if !hint.is_empty() {
-                let lw = text_width(label, &gfx.fonts.bold, u * 0.9);
+                let lw = text_width(label, &gfx.fonts.bold, fs);
                 let hs = fit_size(hint, font, u * 0.75, w - lw - u);
-                text(hint, x + lw + u * 0.6, y + u * 0.9, font, hs, MUTED);
+                if hs >= u * 0.60 {
+                    text(hint, x + lw + u * 0.6, y + u * 0.9, font, hs, MUTED);
+                }
             }
+        };
+        let section = |y: &mut f32, label: &str, hint: &str| {
+            section_in(*y, body.x, body.w, label, hint);
+            *y += u * 1.4;
         };
 
         // Who faces the opponent: the player, or our engine.
@@ -2726,13 +2553,13 @@ impl App {
                 "c'est vous qui jouez"
             },
         );
-        let mut f = Flow::new(body.x, y, body.w, chip_h, u * 0.5);
+        let mut f = Flow::new(body.x, y, body.w, chip_h, gap);
         for (label, auto) in [("Vous", false), ("MyChess (notre moteur)", true)] {
             if chip(f.next(chip_w(label)), label, font, fs, s.autoplay == auto) {
                 s.autoplay = auto;
             }
         }
-        y = f.bottom() + u * 0.9;
+        y = f.bottom() + section_gap;
 
         // Stockfish strength.
         if let Rival::Stockfish(cur) = s.rival {
@@ -2741,14 +2568,14 @@ impl App {
                 SfStrength::Full => "aucune limite, tous les threads choisis",
             };
             section(&mut y, "Force de Stockfish", hint);
-            let mut f = Flow::new(body.x, y, body.w, chip_h, u * 0.5);
+            let mut f = Flow::new(body.x, y, body.w, chip_h, gap);
             for st in SfStrength::ALL {
                 let label = st.label();
                 if chip(f.next(chip_w(&label)), &label, font, fs, st == cur) {
                     s.rival = Rival::Stockfish(st);
                 }
             }
-            y = f.bottom() + u * 0.9;
+            y = f.bottom() + section_gap;
         }
 
         // Time control.
@@ -2758,7 +2585,7 @@ impl App {
             Some(tc) => format!("{} · Fischer, +{} s par coup", tc.family(), tc.inc_secs),
         };
         section(&mut y, "Cadence", &hint);
-        let mut f = Flow::new(body.x, y, body.w, chip_h, u * 0.5);
+        let mut f = Flow::new(body.x, y, body.w, chip_h, gap);
         if chip(
             f.next(chip_w("Sans pendule")),
             "Sans pendule",
@@ -2783,11 +2610,11 @@ impl App {
             s.tc = Some(s.custom);
             s.custom_on = true;
         }
-        y = f.bottom() + u * 0.9;
+        y = f.bottom() + section_gap;
         if is_custom {
             // Base time and increment, with − / + steppers.
             let mut changed = false;
-            let mut f = Flow::new(body.x, y, body.w, chip_h, u * 0.5);
+            let mut f = Flow::new(body.x, y, body.w, chip_h, gap);
             let base_min = s.custom.base_secs / 60;
             let steppers: [(&str, String, &[u32], u32, bool); 2] = [
                 (
@@ -2806,11 +2633,13 @@ impl App {
                 ),
             ];
             for (name, value, list, cur, is_base) in steppers {
-                let r = f.next(text_width(name, font, fs) + u * 0.6);
-                text_in(name, r, font, fs, MUTED, false);
-                let minus = f.next(chip_h);
-                let shown = f.next(u * 4.2);
-                let plus = f.next(chip_h);
+                // Wrap the entire stepper, never a single + or − button.
+                let label_w = text_width(name, font, fs) + u * 0.6;
+                let group = f.next(label_w + 2.0 * chip_h + u * 4.2 + 3.0 * gap);
+                text_in(name, group, font, fs, MUTED, false);
+                let minus = Rect::new(group.x + label_w + gap, group.y, chip_h, chip_h);
+                let shown = Rect::new(minus.right() + gap, group.y, u * 4.2, chip_h);
+                let plus = Rect::new(shown.right() + gap, group.y, chip_h, chip_h);
                 f.x += u * 0.8;
                 text_in(&value, shown, &gfx.fonts.bold, fs, IVORY, true);
                 let i = list.iter().position(|&v| v >= cur).unwrap_or(0);
@@ -2833,7 +2662,7 @@ impl App {
             if changed {
                 s.tc = Some(s.custom);
             }
-            y = f.bottom() + u * 0.9;
+            y = f.bottom() + section_gap;
         }
 
         // Number of games.
@@ -2842,14 +2671,14 @@ impl App {
             "Nombre de parties",
             "score mis à jour après chaque partie",
         );
-        let mut f = Flow::new(body.x, y, body.w, chip_h, u * 0.5);
+        let mut f = Flow::new(body.x, y, body.w, chip_h, gap);
         for n in SERIES_LENGTHS {
             let label = n.to_string();
             if chip(f.next(u * 3.2), &label, font, fs, s.length == n) {
                 s.length = n;
             }
         }
-        y = f.bottom() + u * 0.9;
+        y = f.bottom() + section_gap;
 
         // Colors, and beside them the evaluation of our engine at full
         // strength (classic or the network trained on this computer).
@@ -2872,10 +2701,11 @@ impl App {
                 ""
             },
         );
-        let mut f = Flow::new(body.x, y + u * 1.4, left_w, chip_h, u * 0.5);
+        let mut f = Flow::new(body.x, y + u * 1.4, left_w, chip_h, gap);
         for side in [Side::White, Side::Black] {
             let label = side_name(side);
-            if chip(f.next(u * 5.5), label, font, fs, s.human == side) {
+            let width = (u * 5.5).min(left_w / 2.0 - gap);
+            if chip(f.next(width), label, font, fs, s.human == side) {
                 s.human = side;
             }
         }
@@ -2892,10 +2722,15 @@ impl App {
                         "Évaluation de MyChess",
                         "classique ou réseau entraîné ici",
                     );
-                    let mut f = Flow::new(x, y + u * 1.4, w, chip_h, u * 0.5);
-                    let nnue = format!("NNUE (génération {g})");
+                    let mut f = Flow::new(x, y + u * 1.4, w, chip_h, gap);
+                    let nnue = if compact {
+                        format!("NNUE g{g}")
+                    } else {
+                        format!("NNUE (génération {g})")
+                    };
                     for (label, on) in [("Classique", false), (nnue.as_str(), true)] {
-                        if chip(f.next(chip_w(label)), label, font, fs, s.use_nnue == on) {
+                        let width = chip_w(label).min(w / 2.0 - gap);
+                        if chip(f.next(width), label, font, fs, s.use_nnue == on) {
                             s.use_nnue = on;
                         }
                     }
@@ -2903,7 +2738,11 @@ impl App {
                 }
                 None => {
                     section_in(y, x, w, "Évaluation de MyChess", "");
-                    let note = "classique · pas encore de réseau NNUE (voir Entraînement)";
+                    let note = if compact {
+                        "Classique · sans réseau"
+                    } else {
+                        "classique · pas encore de réseau NNUE (voir Entraînement)"
+                    };
                     text(
                         note,
                         x,
@@ -2915,7 +2754,7 @@ impl App {
                 }
             }
         }
-        y = bottom + u * 0.9;
+        y = bottom + section_gap;
 
         // Computing power.
         let max = max_threads();
@@ -2940,10 +2779,12 @@ impl App {
             _ => format!("{max} processeurs logiques disponibles"),
         };
         section(&mut y, "Threads de calcul", &note);
-        let mut f = Flow::new(body.x, y, body.w, chip_h, u * 0.5);
-        for n in thread_choices() {
+        let mut f = Flow::new(body.x, y, body.w, chip_h, gap);
+        let choices = thread_choices();
+        let width = (u * 3.2).min(body.w / choices.len() as f32 - gap);
+        for n in choices {
             let label = n.to_string();
-            if chip(f.next(u * 3.2), &label, font, fs, s.threads == n) {
+            if chip(f.next(width), &label, font, fs, s.threads == n) {
                 s.threads = n;
             }
         }
@@ -2951,7 +2792,7 @@ impl App {
         // Actions.
         let bh = u * 2.4;
         let by = body.y + body.h - bh;
-        let bw = (body.w * 0.4).min(u * 14.0);
+        let bw = (body.w * 0.57).min(u * 14.0);
         let go = Rect::new(body.x + body.w - bw, by, bw, bh);
         let back = Rect::new(go.x - bw * 0.6 - u * 0.6, by, bw * 0.6, bh);
         if button(back, "Retour", &gfx.fonts.regular, u * 0.95, false) {
@@ -2978,7 +2819,7 @@ impl App {
         let ph = (h - 2.0 * m).min(u * 37.0);
         let panel = Rect::new((w - pw) / 2.0, (h - ph) / 2.0, pw, ph);
         soft_shadow(panel, u, u * 1.5, vec2(0.0, u * 0.5), 0.6);
-        rounded_rect(panel, u * 0.8, Color::new(0.11, 0.085, 0.065, 0.97));
+        rounded_rect(panel, u * 0.8, PANEL_BG);
         rounded_outline(panel, u * 0.8, 1.0, BRASS_SOFT);
         let title = "Entraînement NNUE";
         text_in(
@@ -2990,7 +2831,7 @@ impl App {
                 u * 2.6,
             ),
             &gfx.fonts.title,
-            fit_size(title, &gfx.fonts.title, u * 1.7, panel.w - u * 6.0),
+            fit_size(title, &gfx.fonts.title, u * 1.5, panel.w - u * 6.0),
             BRASS,
             false,
         );
@@ -3292,7 +3133,7 @@ impl App {
             h,
         );
         soft_shadow(card, u, u * 1.5, vec2(0.0, u * 0.5), 0.6);
-        rounded_rect(card, u * 0.8, Color::new(0.12, 0.09, 0.07, 0.96));
+        rounded_rect(card, u * 0.8, PANEL_BG);
         rounded_outline(card, u * 0.8, 1.0, BRASS_SOFT);
         let tsize = fit_size(&title, &gfx.fonts.title, u * 2.0, w * 0.9);
         text_in(
@@ -3399,7 +3240,7 @@ impl App {
             tw + 2.0 * u,
             lh * lines.len() as f32 + u,
         );
-        rounded_rect(r, u * 0.6, Color::new(0.08, 0.06, 0.05, 0.94 * fade));
+        rounded_rect(r, u * 0.6, Color::new(INK.r, INK.g, INK.b, 0.96 * fade));
         rounded_outline(r, u * 0.6, 1.0, Color::new(0.85, 0.70, 0.42, 0.5 * fade));
         for (i, line) in lines.iter().enumerate() {
             text(
@@ -3448,8 +3289,10 @@ fn draw_reason(r: DrawReason) -> &'static str {
 fn window_conf() -> Conf {
     Conf {
         window_title: "MyChess".to_owned(),
-        window_width: 1480,
-        window_height: 940,
+        // Restore size when leaving fullscreen.
+        window_width: 1440,
+        window_height: 900,
+        fullscreen: prefs::initial_fullscreen(),
         high_dpi: true,
         // Many phone GPUs offer no 8x (sometimes no) multisampled surface, and
         // miniquad aborts when none matches: that was a black screen on
@@ -3576,18 +3419,31 @@ async fn main() {
         fonts: Fonts::load(),
         art: PieceArt::load(),
         portraits: Portraits::load(&OPPONENTS.map(|o| o.portrait)),
-        board: None,
-        board_pending: None,
-        backdrop: None,
+        board: wood::BoardCache::default(),
+        backdrop: wood::backdrop_texture(),
+        logo: Texture2D::from_file_with_format(
+            include_bytes!("../assets/icon/png/icon-256.png"),
+            Some(ImageFormat::Png),
+        ),
     };
     loop {
         set_render_scale(screen_dpi_scale() * app.resolution as f32 / 1000.0);
+        ui::begin_input_frame();
+        app.update_online();
+        app.tick();
+        app.tick_parked();
+        app.update_review();
+        // A minimized window can temporarily report an empty framebuffer.
+        if sw() < 64.0 || sh() < 64.0 {
+            app.update_ai();
+            next_frame().await;
+            continue;
+        }
         apply_render_scale();
-        let layout = Layout::compute();
+        let layout = Layout::for_size(sw(), sh(), DESKTOP, render_scale());
         let (w, h) = (sw(), sh());
-        let bg = gfx.backdrop(w as u32, h as u32).clone();
         draw_texture_ex(
-            &bg,
+            &gfx.backdrop,
             0.0,
             0.0,
             WHITE,
@@ -3597,12 +3453,8 @@ async fn main() {
             },
         );
 
-        ui::begin_text_frame();
-        app.update_online();
-        app.tick();
-        app.tick_parked();
-        app.update_review();
-        let overlay_open = (app.tab == Tab::Analysis && app.review_open())
+        let overlay_open = (layout.portrait && app.tab != Tab::Game)
+            || (app.tab == Tab::Analysis && app.review_open())
             || app.setup.is_some()
             || app.training_open
             || app.promotion.is_some()
@@ -3635,6 +3487,13 @@ async fn main() {
 
         // Keyboard shortcuts on desktop (only navigation while reviewing),
         // none while typing in a text field.
+        if DESKTOP && !ui::text_focused() && !setup_was_open && app.promotion.is_none() {
+            if is_key_pressed(KeyCode::F11) {
+                app.apply(Action::SetFullscreen(!app.fullscreen));
+            } else if app.fullscreen && is_key_pressed(KeyCode::Escape) {
+                app.apply(Action::SetFullscreen(false));
+            }
+        }
         if ui::text_focused() {
         } else if reviewing {
             for (k, a) in [

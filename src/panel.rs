@@ -1,5 +1,4 @@
-//! The side panel: a toolbar of tabs (game, new game, analysis, games,
-//! settings) and, in the game tab, the move list with the navigation
+//! Desktop sidebar or compact tabs and, in the game tab, the move list with the navigation
 //! buttons and a row of small action icons. The player strips (name, clock,
 //! captured pieces) sit above and below the board.
 
@@ -46,7 +45,7 @@ impl Tab {
             Tab::New => "Nouvelle partie",
             Tab::Online => "En ligne",
             Tab::Analysis => "Analyse",
-            Tab::Games => "Parties",
+            Tab::Games => "Historique",
             Tab::Settings => "Réglages",
         }
     }
@@ -54,7 +53,8 @@ impl Tab {
     /// Shorter label for narrow toolbars (phones).
     fn short_label(self) -> &'static str {
         match self {
-            Tab::New => "Nouvelle",
+            Tab::New => "Créer",
+            Tab::Games => "Archives",
             t => t.label(),
         }
     }
@@ -62,13 +62,11 @@ impl Tab {
 
 /// Seconds between two moves when the game is replayed.
 pub const REPLAY_SECS: f64 = 1.0;
-/// Portrait: height of the panel under the board, in units.
-pub const PORTRAIT_PANEL_UNITS: f32 = 12.8;
 const TOOLBAR_UNITS: f32 = 3.9;
 const PORTRAIT_TABBAR_UNITS: f32 = 3.1;
 
 /// Panel background behind the icons' cut-outs.
-const ICON_BG: Color = Color::new(0.11, 0.09, 0.07, 1.0);
+const ICON_BG: Color = PANEL_BG;
 
 impl App {
     /// Draws the player strips and the panel. Returns the clicked action.
@@ -95,23 +93,81 @@ impl App {
 
     fn draw_landscape_panel(&mut self, l: &Layout, gfx: &mut Gfx) -> Option<Action> {
         let p = l.panel;
-        // The unit shrinks on short windows so the game tab keeps room for
-        // several moves.
-        let u = l.unit.min(p.h / 30.0).floor().max(pt(9.0));
-        soft_shadow(p, u, u * 1.2, vec2(0.0, u * 0.4), 0.45);
-        rounded_rect(p, u * 0.8, PANEL_BG);
-        rounded_outline(p, u * 0.8, 1.0, Color::new(0.85, 0.70, 0.42, 0.18));
-        let bar = Rect::new(p.x, p.y, p.w, u * TOOLBAR_UNITS);
-        let mut action = self.draw_toolbar(bar, u, false, gfx);
-        let content = Rect::new(
-            p.x + u,
-            bar.y + bar.h + u * 0.6,
-            p.w - 2.0 * u,
-            p.h - bar.h - u * 1.6,
+        let u = l.unit;
+        surface(p, u);
+        let (tabs, top) = if let Some(sidebar) = l.sidebar {
+            (self.draw_sidebar(sidebar, u, gfx), p.y + u)
+        } else {
+            let bar = Rect::new(p.x, p.y, p.w, u * TOOLBAR_UNITS);
+            (
+                self.draw_toolbar(bar, u, false, gfx),
+                bar.bottom() + u * 0.7,
+            )
+        };
+        let content = Rect::new(p.x + u, top, p.w - 2.0 * u, p.bottom() - top - u);
+        let (content, parked) = self.draw_parked_banner(content, u, gfx);
+        let action = self.draw_tab(l, content, u, gfx);
+        tabs.or(parked).or(action)
+    }
+
+    /// A separate column keeps all six destinations visible without taking
+    /// height away from the score sheet or the online lobby.
+    fn draw_sidebar(&self, bar: Rect, u: f32, gfx: &Gfx) -> Option<Action> {
+        surface(bar, u);
+        let x = bar.x + u * 0.55;
+        let width = bar.w - u * 1.1;
+        let logo = u * 2.5;
+        let logo_y = bar.y + (u * 4.4 - logo) * 0.5;
+        draw_texture_ex(
+            &gfx.logo,
+            x + u * 0.1,
+            logo_y,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(logo, logo)),
+                ..Default::default()
+            },
         );
-        let (content, b) = self.draw_parked_banner(content, u, gfx);
-        let a = self.draw_tab(l, content, u, gfx);
-        action = action.or(b).or(a);
+        let name = Rect::new(x + u * 3.0, logo_y, width - u * 3.2, logo);
+        let fs = fit_size("MyChess", &gfx.fonts.title, u * 1.25, name.w);
+        text_in("MyChess", name, &gfx.fonts.title, fs, IVORY, false);
+
+        let row = |y: f32| Rect::new(x, y, width, u * 2.94);
+        let step = u * 3.28;
+        let footer = bar.bottom() - 2.0 * step - u * 0.35;
+        for y in [bar.y + u * 4.4, bar.y + u * 15.25, footer - u * 0.65] {
+            draw_line(
+                x + u * 0.5,
+                y,
+                x + width - u * 0.5,
+                y,
+                (u * 0.05).max(1.0),
+                DIVIDER,
+            );
+        }
+        let mut action = None;
+        for (i, tab) in Tab::ALL.into_iter().enumerate() {
+            let y = match tab {
+                Tab::Settings => footer,
+                Tab::Analysis | Tab::Games => bar.y + u * 15.95 + (i - 3) as f32 * step,
+                _ => bar.y + u * 5.1 + i as f32 * step,
+            };
+            if sidebar_button(row(y), tab.icon(), tab.label(), self.tab == tab, u, gfx) {
+                action = Some(Action::Tab(tab));
+            }
+        }
+        let (icon, label) = if self.fullscreen {
+            (Icon::Windowed, "Mode fenêtre")
+        } else {
+            (Icon::Fullscreen, "Plein écran")
+        };
+        let toggle = row(footer + step);
+        if sidebar_button(toggle, icon, label, false, u, gfx) {
+            action = Some(Action::SetFullscreen(!self.fullscreen));
+        }
+        if toggle.contains(mouse()) {
+            icons::set_tooltip(&format!("{label} · F11"), toggle);
+        }
         action
     }
 
@@ -156,8 +212,7 @@ impl App {
             size,
             IVORY,
         );
-        let click =
-            (hover && is_mouse_button_released(MouseButton::Left)).then_some(Action::ResumeParked);
+        let click = clicked_in(r).then_some(Action::ResumeParked);
         let rest = Rect::new(area.x, area.y + h + u * 0.4, area.w, area.h - h - u * 0.4);
         (rest, click)
     }
@@ -179,9 +234,7 @@ impl App {
             _ => {
                 // Other tabs open as a sheet over the board.
                 let sheet = Rect::new(p.x, l.top_strip.y, p.w, bar.y - u * 0.5 - l.top_strip.y);
-                soft_shadow(sheet, u, u * 1.2, vec2(0.0, u * 0.4), 0.5);
-                rounded_rect(sheet, u * 0.8, Color::new(0.11, 0.09, 0.07, 0.98));
-                rounded_outline(sheet, u * 0.8, 1.0, BRASS_SOFT);
+                surface(sheet, u);
                 let inner = Rect::new(
                     sheet.x + u,
                     sheet.y + u,
@@ -208,7 +261,7 @@ impl App {
                 .iter()
                 .map(|t| {
                     let s = if short { t.short_label() } else { t.label() };
-                    fit_size(s, &gfx.fonts.regular, u * 0.82, w * 0.92)
+                    fit_size(s, &gfx.fonts.bold, u * 0.82, w * 0.91)
                 })
                 .fold(u * 0.82, f32::min)
         };
@@ -217,8 +270,8 @@ impl App {
         let size = fits(short);
         let label = |t: Tab| if short { t.short_label() } else { t.label() };
         if compact {
-            rounded_rect(bar, u * 0.6, Color::new(0.08, 0.065, 0.05, 0.92));
-            rounded_outline(bar, u * 0.6, 1.0, Color::new(0.85, 0.70, 0.42, 0.18));
+            rounded_rect(bar, u * 0.6, PANEL_BG);
+            rounded_outline(bar, u * 0.6, (u * 0.05).max(1.0), DIVIDER);
         } else {
             draw_line(
                 bar.x + u * 0.6,
@@ -242,7 +295,7 @@ impl App {
                 } else {
                     r.y + r.h - 2.0
                 };
-                draw_line(r.x + w * 0.22, y, r.x + w * 0.78, y, 2.5, BRASS);
+                draw_line(r.x + w * 0.22, y, r.x + w * 0.78, y, u * 0.09, BRASS);
             } else if hover {
                 let hl = Rect::new(r.x + u * 0.25, r.y + u * 0.25, r.w - u * 0.5, r.h - u * 0.5);
                 rounded_rect(hl, u * 0.5, Color::new(1.0, 0.92, 0.78, 0.06));
@@ -260,16 +313,12 @@ impl App {
             text_in(
                 label(tab),
                 Rect::new(r.x, r.y + r.h * 0.66, w, r.h * 0.28),
-                if selected {
-                    &gfx.fonts.bold
-                } else {
-                    &gfx.fonts.regular
-                },
+                gfx.fonts.label(selected),
                 size,
                 color,
                 true,
             );
-            if hover && is_mouse_button_released(MouseButton::Left) {
+            if clicked_in(r) {
                 out = Some(Action::Tab(tab));
             }
         }
@@ -297,7 +346,7 @@ impl App {
         gfx: &mut Gfx,
     ) -> Option<Action> {
         let mut action = None;
-        let act_h = if portrait { u * 2.2 } else { u * 2.4 };
+        let act_h = if portrait { u * 2.2 } else { u * 3.15 };
         let nav_h = if portrait { u * 2.2 } else { u * 2.5 };
         let gap = u * 0.5;
         let actions = Rect::new(area.x, area.y + area.h - act_h, area.w, act_h);
@@ -305,49 +354,13 @@ impl App {
         let mut top = area.y;
 
         if !portrait {
-            // Sub-tabs: moves | information.
-            let sub_h = u * 2.2;
-            let half = area.w / 2.0;
-            for (k, (label, info)) in [("Coups", false), ("Infos", true)].into_iter().enumerate() {
-                let r = Rect::new(area.x + k as f32 * half, top, half, sub_h);
-                let on = self.info_tab == info;
-                let hover = r.contains(mouse());
-                text_in(
-                    label,
-                    r,
-                    if on {
-                        &gfx.fonts.bold
-                    } else {
-                        &gfx.fonts.regular
-                    },
-                    (u * 0.98).round(),
-                    if on {
-                        IVORY
-                    } else if hover {
-                        BRASS
-                    } else {
-                        MUTED
-                    },
-                    true,
-                );
-                let (t, c) = if on {
-                    (3.0, BRASS)
-                } else {
-                    (1.0, Color::new(0.85, 0.70, 0.42, 0.18))
-                };
-                draw_line(r.x, r.y + r.h, r.x + r.w, r.y + r.h, t, c);
-                if hover && is_mouse_button_released(MouseButton::Left) {
-                    action = Some(Action::InfoTab(info));
-                }
-            }
-            top += sub_h + u * 0.4;
             // Status line, with the evaluation on the right.
             let (status, color) = self.status_text();
-            let line_h = u * 1.8;
+            let line_h = u * 2.0;
             let eval = (self.mode == Mode::VsComputer)
                 .then(|| self.rival_stats().and_then(|s| s.score))
                 .flatten();
-            let mut room = area.w;
+            let mut room = area.w - u * 1.35;
             if let Some(sc) = eval {
                 let t = score_label(sc);
                 let fs = (u * 0.85).round();
@@ -369,51 +382,111 @@ impl App {
                 text_in(&t, r, &gfx.fonts.bold, fs, fg, true);
                 room -= w + u * 0.5;
             }
-            let ssize = fit_size(&status, &gfx.fonts.bold, (u * 1.0).round(), room).max(u * 0.75);
+            // A light or dark stone indicates whose turn it is, including
+            // when navigating back through the moves.
+            let stone = vec2(area.x + u * 0.52, top + line_h * 0.5);
+            let white = self.shown_position().side_to_move() == Side::White;
+            draw_circle(stone.x, stone.y, u * 0.4, if white { IVORY } else { BLACK });
+            draw_circle_lines(stone.x, stone.y, u * 0.4, u * 0.055, MUTED);
+            let ssize = fit_size(&status, &gfx.fonts.bold, u * 1.12, room).max(u * 0.85);
             let status = ellipsize(&status, &gfx.fonts.bold, ssize, room);
-            text(
+            text_in(
                 &status,
-                area.x,
-                top + line_h * 0.68,
+                Rect::new(area.x + u * 1.35, top, room, line_h),
                 &gfx.fonts.bold,
                 ssize,
                 color,
+                false,
             );
-            top += line_h + u * 0.2;
-            draw_line(
+            top += line_h;
+
+            let mode = match self.mode {
+                Mode::VsComputer if self.autoplay => "Match de moteurs",
+                Mode::VsComputer => "Contre l’ordinateur",
+                Mode::TwoPlayers => "Deux joueurs",
+                Mode::Online => self.online.server.name(),
+                Mode::Saved => "Partie enregistrée",
+            };
+            let details = if self.mode == Mode::Saved {
+                let moves = self.game.ply_count().div_ceil(2);
+                let unit = if moves > 1 { "coups" } else { "coup" };
+                format!("{mode}  ·  {moves} {unit}")
+            } else {
+                let cadence = self
+                    .tc
+                    .map_or_else(|| "Sans pendule".to_owned(), |tc| tc.label());
+                format!("{mode}  ·  {cadence}")
+            };
+            text(
+                &details,
                 area.x,
-                top,
-                area.x + area.w,
-                top,
-                1.0,
-                Color::new(0.85, 0.70, 0.42, 0.12),
+                top + u * 0.88,
+                &gfx.fonts.regular,
+                u * 0.85,
+                MUTED,
             );
-            top += u * 0.3;
+            top += u * 1.9;
+
+            let tabs = Rect::new(area.x, top, area.w, u * 2.4);
+            rounded_rect(tabs, u * 0.5, INK);
+            let half = tabs.w * 0.5;
+            for (k, (label, info)) in [("Coups", false), ("Détails", true)]
+                .into_iter()
+                .enumerate()
+            {
+                let r = Rect::new(
+                    area.x + k as f32 * half + u * 0.15,
+                    top + u * 0.15,
+                    half - u * 0.3,
+                    tabs.h - u * 0.3,
+                );
+                let on = self.info_tab == info;
+                let hover = r.contains(mouse());
+                if on || hover {
+                    rounded_rect(r, u * 0.38, if on { BUTTON_BG } else { CARD_BG });
+                }
+                text_in(
+                    label,
+                    r,
+                    gfx.fonts.label(on),
+                    u * 0.92,
+                    if on {
+                        BRASS
+                    } else if hover {
+                        IVORY
+                    } else {
+                        MUTED
+                    },
+                    true,
+                );
+                if clicked_in(r) {
+                    action = Some(Action::InfoTab(info));
+                }
+            }
+            top = tabs.bottom() + u * 0.6;
         }
 
-        // Online: the opponent's offers (draw, takeback...) above the moves.
-        if self.mode == Mode::Online && !self.online.lobby().offers.is_empty() {
-            let n = self.online.lobby().offers.len().min(2) as f32;
-            let h = n * u * 2.5;
-            let (_, a) =
-                self.draw_offer_cards(Rect::new(area.x, nav.y - gap - h, area.w, 0.0), u, gfx, 2);
-            action = a.or(action);
-            let list = Rect::new(area.x, top, area.w, nav.y - gap * 2.0 - h - top);
-            if let Some(ply) = self.draw_move_list(list, u, portrait, gfx) {
-                action = Some(Action::ViewPly(ply));
+        // Reserve only as many offer rows as fit above playback. In portrait
+        // an offer can temporarily replace the last line of moves.
+        let mut bottom = nav.y - gap;
+        if self.mode == Mode::Online {
+            let room = ((bottom - top) / (2.5 * u)).floor() as usize;
+            let n = self.online.lobby().offers.len().min(2).min(room);
+            if n > 0 {
+                bottom -= n as f32 * u * 2.5;
+                let (_, a) =
+                    self.draw_offer_cards(Rect::new(area.x, bottom, area.w, 0.0), u, gfx, n);
+                action = a.or(action);
             }
-            action = self.draw_nav(nav, u).or(action);
-            action = self.draw_actions(actions, u).or(action);
-            return action;
         }
-        let list = Rect::new(area.x, top, area.w, nav.y - gap - top);
+        let list = Rect::new(area.x, top, area.w, bottom - top);
         if self.info_tab && !portrait {
             self.draw_infos(list, u, gfx);
         } else if let Some(ply) = self.draw_move_list(list, u, portrait, gfx) {
             action = Some(Action::ViewPly(ply));
         }
         action = self.draw_nav(nav, u).or(action);
-        action = self.draw_actions(actions, u).or(action);
+        action = self.draw_actions(actions, u, portrait, gfx).or(action);
         action
     }
 
@@ -458,9 +531,9 @@ impl App {
     }
 
     /// Small action icons under the navigation buttons.
-    fn draw_actions(&self, r: Rect, u: f32) -> Option<Action> {
+    fn draw_actions(&self, r: Rect, u: f32, compact: bool, gfx: &Gfx) -> Option<Action> {
         use crate::online::OnlineAction as OA;
-        let mut left: Vec<(Icon, &str, Action, bool)> = Vec::new();
+        let mut actions: Vec<(Icon, &str, Action, bool)> = Vec::new();
         let online_game = self
             .online
             .game
@@ -468,26 +541,26 @@ impl App {
             .filter(|_| self.mode == Mode::Online);
         if let Some(g) = online_game {
             if g.playing() {
-                left.push((
+                actions.push((
                     Icon::Undo,
                     "Proposer de reprendre le coup",
                     Action::Online(OA::Takeback),
                     self.game.ply_count() > 0,
                 ));
-                left.push((
+                actions.push((
                     Icon::Draw,
                     "Proposer la nulle",
                     Action::Online(OA::Draw),
                     true,
                 ));
-                left.push((
+                actions.push((
                     Icon::Abort,
                     "Proposer d'annuler la partie",
                     Action::Online(OA::Abort),
                     true,
                 ));
-                left.push((Icon::Resign, "Abandonner", Action::Online(OA::Resign), true));
-                left.push((
+                actions.push((Icon::Resign, "Abandonner", Action::Online(OA::Resign), true));
+                actions.push((
                     Icon::Computer,
                     if self.online.engine {
                         "Reprendre la main (MyChess joue)"
@@ -498,7 +571,7 @@ impl App {
                     true,
                 ));
             } else if g.live() {
-                left.push((
+                actions.push((
                     Icon::Abort,
                     if g.examining() {
                         "Arrêter l'analyse"
@@ -509,100 +582,86 @@ impl App {
                     true,
                 ));
             }
-            left.push((Icon::Flip, "Tourner l'échiquier", Action::Flip, true));
-            if series::save_dir().is_some() {
-                left.push((
-                    Icon::Save,
-                    "Sauver en PGN",
-                    Action::SavePgn,
-                    self.game.ply_count() > 0,
+        } else {
+            let resumable = self.mode == Mode::Saved
+                && self
+                    .opened
+                    .as_ref()
+                    .is_some_and(|o| self.resume_plan(&o.info).is_some());
+            if resumable {
+                actions.push((
+                    Icon::Play,
+                    "Reprendre la partie",
+                    Action::ResumeOpened,
+                    true,
                 ));
             }
-            let right = [
-                (
-                    Icon::Analysis,
-                    "Analyser la partie",
-                    Action::OpenReview,
-                    self.can_review(),
-                ),
-                (Icon::Online, "En ligne", Action::Tab(Tab::Online), true),
-            ];
-            return Self::action_row(r, u, left, right);
+            if self.mode != Mode::Saved {
+                if self.autoplay {
+                    actions.push((
+                        Icon::TakeOver,
+                        "Prendre la main",
+                        Action::TakeOver,
+                        !self.is_over(),
+                    ));
+                } else {
+                    actions.push((
+                        Icon::Undo,
+                        "Annuler le coup",
+                        Action::Undo,
+                        self.game.ply_count() > 0 && self.flagged.is_none(),
+                    ));
+                }
+                actions.push((Icon::Resign, "Abandonner", Action::Resign, !self.is_over()));
+            }
         }
-        let resumable = self.mode == Mode::Saved
-            && self
-                .opened
-                .as_ref()
-                .is_some_and(|o| self.resume_plan(&o.info).is_some());
-        if resumable {
-            left.push((
-                Icon::Play,
-                "Reprendre la partie",
-                Action::ResumeOpened,
-                true,
-            ));
-        }
-        if self.autoplay {
-            left.push((
-                Icon::TakeOver,
-                "Prendre la main",
-                Action::TakeOver,
-                !self.is_over(),
-            ));
-        } else {
-            left.push((
-                Icon::Undo,
-                "Annuler le coup",
-                Action::Undo,
-                self.game.ply_count() > 0 && self.flagged.is_none(),
-            ));
-        }
-        left.push((Icon::Resign, "Abandonner", Action::Resign, !self.is_over()));
-        left.push((Icon::Flip, "Tourner l'échiquier", Action::Flip, true));
+        actions.push((Icon::Flip, "Tourner l'échiquier", Action::Flip, true));
         if series::save_dir().is_some() {
-            left.push((
+            actions.push((
                 Icon::Save,
                 "Sauver en PGN",
                 Action::SavePgn,
                 self.game.ply_count() > 0,
             ));
         }
-        let right = [
-            (
-                Icon::Analysis,
-                "Analyser la partie",
-                Action::OpenReview,
-                self.can_review(),
-            ),
+        actions.push((
+            Icon::Analysis,
+            "Analyser la partie",
+            Action::OpenReview,
+            self.can_review(),
+        ));
+        actions.push(if online_game.is_some() {
+            (Icon::Online, "En ligne", Action::Tab(Tab::Online), true)
+        } else {
             (
                 Icon::NewGame,
                 "Nouvelle partie",
                 Action::Tab(Tab::New),
                 true,
-            ),
-        ];
-        Self::action_row(r, u, left, right)
-    }
+            )
+        });
 
-    fn action_row(
-        r: Rect,
-        u: f32,
-        left: Vec<(Icon, &str, Action, bool)>,
-        right: [(Icon, &str, Action, bool); 2],
-    ) -> Option<Action> {
-        let gap = u * 0.2;
-        let n = (left.len() + right.len()) as f32;
-        let s = r.h.min((r.w - gap * (n - 1.0)) / n);
+        let n = actions.len();
+        let gap = u * 0.12;
+        let width = (r.w + gap) / n as f32 - gap;
         let mut out = None;
-        for (k, (icon, label, action, enabled)) in left.into_iter().enumerate() {
-            let b = Rect::new(r.x + k as f32 * (s + gap), r.y, s, s);
-            if icon_button(b, icon, label, enabled, false) {
-                out = Some(action);
-            }
-        }
-        for (k, (icon, label, action, enabled)) in right.into_iter().enumerate() {
-            let b = Rect::new(r.x + r.w - (2 - k) as f32 * (s + gap) + gap, r.y, s, s);
-            if icon_button(b, icon, label, enabled, false) {
+        for (k, (icon, label, action, enabled)) in actions.into_iter().enumerate() {
+            let b = Rect::new(r.x + k as f32 * (width + gap), r.y, width, r.h);
+            let short = match icon {
+                Icon::Play => "Reprendre",
+                Icon::Abort => "Arrêter",
+                Icon::TakeOver => "Jouer",
+                Icon::Undo => "Annuler",
+                Icon::Resign => "Abandon",
+                Icon::Flip => "Tourner",
+                Icon::Save => "PGN",
+                Icon::Analysis => "Analyse",
+                Icon::NewGame => "Créer",
+                Icon::Online => "En ligne",
+                _ => label,
+            };
+            let caption = (!compact && n <= 6).then_some((short, &gfx.fonts.regular));
+            if icon_button(b, icon, label, enabled, caption) {
                 out = Some(action);
             }
         }
@@ -626,7 +685,36 @@ impl App {
             (u * 1.0).round()
         };
         let line = (size * if compact { 1.28 } else { 1.75 }).round();
-        let fit = ((area.h / line).floor() as usize).max(1);
+        if area.h < line {
+            return None;
+        }
+        if sans.is_empty() {
+            self.draw_empty_moves(area, u, compact, gfx);
+            return None;
+        }
+        let col_n = area.x + u * 0.4;
+        let col_w = area.x + area.w * 0.17;
+        let col_b = area.x + area.w * 0.58;
+        let header = if compact { 0.0 } else { u * 1.9 };
+        if !compact {
+            for (x, label) in [(col_n, "N°"), (col_w, "Blancs"), (col_b, "Noirs")] {
+                text(
+                    label,
+                    x,
+                    area.y + u * 1.16,
+                    &gfx.fonts.bold,
+                    u * 0.78,
+                    MUTED,
+                );
+            }
+            let y = area.y + header - u * 0.2;
+            draw_line(area.x, y, area.right(), y, u * 0.05, DIVIDER);
+        }
+        let area = Rect::new(area.x, area.y + header, area.w, area.h - header);
+        let fit = (area.h / line).floor() as usize;
+        if fit == 0 {
+            return None;
+        }
         let total = self.game.ply_count();
         let current = self.view.unwrap_or(total);
         let focus_row = current.saturating_sub(1) / 2;
@@ -643,26 +731,11 @@ impl App {
             }
         }
         let start = self.move_scroll.unwrap_or(auto).min(max_start);
-        let released = is_mouse_button_released(MouseButton::Left);
         let mut clicked = None;
-        if sans.is_empty() {
-            text(
-                "Les coups joués s'afficheront ici.",
-                area.x + u * 0.3,
-                area.y + line * 0.7,
-                &gfx.fonts.regular,
-                size * 0.92,
-                MUTED,
-            );
-            return None;
-        }
-        let col_n = area.x + u * 0.4;
-        let col_w = area.x + area.w * 0.17;
-        let col_b = area.x + area.w * 0.55;
         let piece_set = self.piece_set;
         for row in start..(start + fit).min(rows) {
             let y = area.y + (row - start) as f32 * line;
-            if (row - start) % 2 == 1 {
+            if row % 2 == 1 {
                 draw_rectangle(area.x, y, area.w, line, Color::new(1.0, 0.95, 0.85, 0.035));
             }
             let baseline = y + line * 0.5 + size * 0.36;
@@ -727,35 +800,75 @@ impl App {
                     &french_san(rest),
                     tx,
                     baseline,
-                    &gfx.fonts.bold,
+                    gfx.fonts.label(ply == current),
                     size,
                     color,
                 );
-                if released && hover {
+                if clicked_in(hit) {
                     clicked = Some(ply);
                 }
             }
         }
         // A thin scroll bar when the list is longer than the area.
         if rows > fit {
-            let track = Rect::new(area.x + area.w - 3.0, area.y, 3.0, fit as f32 * line);
+            let width = (u * 0.14).max(1.0);
+            let track = Rect::new(area.right() - width, area.y, width, fit as f32 * line);
             let h = (track.h * fit as f32 / rows as f32).max(u);
             let y = track.y + (track.h - h) * start as f32 / max_start.max(1) as f32;
-            rounded_rect(Rect::new(track.x, y, 3.0, h), 1.5, BRASS_SOFT);
+            rounded_rect(Rect::new(track.x, y, width, h), width / 2.0, BRASS_SOFT);
         }
         clicked
     }
 
-    /// "Infos" sub-tab: engine table, opponent, time control, series.
+    fn draw_empty_moves(&self, r: Rect, u: f32, compact: bool, gfx: &mut Gfx) {
+        let waiting = "Les coups apparaîtront ici.";
+        if compact || r.h < u * 9.0 {
+            text_in(waiting, r, &gfx.fonts.regular, u * 0.9, MUTED, true);
+            return;
+        }
+        let c = r.center() - vec2(0.0, u * 1.8);
+        draw_circle(c.x, c.y, u * 2.45, CARD_BG);
+        draw_circle_lines(c.x, c.y, u * 2.45, u * 0.05, DIVIDER);
+        let d = u * 3.2;
+        let knight = gfx
+            .art
+            .texture(self.piece_set, Side::White, PieceKind::Knight, d);
+        draw_texture_ex(
+            knight,
+            (c.x - d / 2.0).round(),
+            (c.y - d / 2.0).round(),
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(d, d)),
+                ..Default::default()
+            },
+        );
+        let (title, hint) = if self.is_human_turn() && !self.is_over() {
+            (
+                "Jouez votre premier coup",
+                "Glissez une pièce ou cliquez sur deux cases.",
+            )
+        } else {
+            ("Feuille de partie", waiting)
+        };
+        let row = |y: f32| Rect::new(r.x, c.y + u * y, r.w, u * 1.4);
+        text_in(title, row(3.1), &gfx.fonts.bold, u * 1.05, IVORY, true);
+        text_in(
+            hint,
+            row(4.5),
+            &gfx.fonts.regular,
+            fit_size(hint, &gfx.fonts.regular, u * 0.85, r.w),
+            MUTED,
+            true,
+        );
+    }
+
+    /// Game details: engine table, opponent, time control, series.
     fn draw_infos(&self, area: Rect, u: f32, gfx: &Gfx) {
         let mut y = area.y + u * 0.2;
-        let l = Layout {
-            unit: u,
-            ..Layout::compute()
-        };
         if self.mode == Mode::VsComputer {
             let card = Rect::new(area.x, y, area.w, u * self.stats_units());
-            self.draw_stats(card, &l, gfx);
+            self.draw_stats(card, u, gfx);
             y += card.h + u * 0.8;
         }
         let mut lines: Vec<(&str, String)> = Vec::new();
@@ -838,7 +951,7 @@ impl App {
     // ----- other tabs ----------------------------------------------------------
 
     pub fn tab_title(&self, title: &str, area: Rect, u: f32, gfx: &Gfx) -> f32 {
-        let ts = fit_size(title, &gfx.fonts.title, (u * 1.4).round(), area.w);
+        let ts = fit_size(title, &gfx.fonts.title, (u * 1.3).round(), area.w);
         text_in(
             title,
             Rect::new(area.x, area.y, area.w, u * 2.0),
@@ -878,20 +991,34 @@ impl App {
         draw_circle(c.x, c.y, d / 2.0, Color::new(0.85, 0.70, 0.42, 0.16));
         draw_icon(icon, c, d * 0.55, BRASS, ICON_BG);
         let tx = c.x + d / 2.0 + u * 0.8;
-        let w = r.x + r.w - tx - u * 0.5;
-        let ts = fit_size(title, &gfx.fonts.bold, (u * 1.0).round(), w);
+        let w = r.right() - tx - u * 1.7;
+        draw_icon(
+            Icon::Next,
+            vec2(r.right() - u, r.center().y),
+            u,
+            if hover { BRASS } else { MUTED },
+            PANEL_BG,
+        );
+        let ts = fit_size(title, &gfx.fonts.regular, u.round(), w);
         text(
             title,
             tx,
-            r.y + r.h * 0.45,
-            &gfx.fonts.bold,
+            r.center().y - u * 0.15,
+            &gfx.fonts.regular,
             ts,
             if hover { BRASS } else { IVORY },
         );
         let ds = fit_size(desc, &gfx.fonts.regular, (u * 0.8).round(), w).max(u * 0.65);
         let desc = ellipsize(desc, &gfx.fonts.regular, ds, w);
-        text(&desc, tx, r.y + r.h * 0.78, &gfx.fonts.regular, ds, MUTED);
-        hover && is_mouse_button_released(MouseButton::Left)
+        text(
+            &desc,
+            tx,
+            r.center().y + u * 0.94,
+            &gfx.fonts.regular,
+            ds,
+            MUTED,
+        );
+        clicked_in(r)
     }
 
     fn draw_new_tab(&mut self, area: Rect, u: f32, gfx: &Gfx) -> Option<Action> {
@@ -900,13 +1027,13 @@ impl App {
             (
                 Icon::Computer,
                 "Contre l'ordinateur",
-                "Choisir un adversaire, la cadence et la série".to_string(),
+                "Choisissez un adversaire et une cadence".to_string(),
                 Action::OpenSetupRival,
             ),
             (
                 Icon::Online,
                 "Jouer en ligne",
-                "Sur FICS (freechess.org) : offres, défis, parties observées".to_string(),
+                "Défis et parties sur Lichess ou FICS".to_string(),
                 Action::Tab(Tab::Online),
             ),
             (
@@ -922,8 +1049,8 @@ impl App {
             ),
             (
                 Icon::Settings,
-                "Changer les réglages",
-                "Cadence, série, couleur, threads".to_string(),
+                "Configurer une série",
+                "Cadence, couleur et puissance du moteur".to_string(),
                 Action::OpenSetup,
             ),
             (
@@ -944,7 +1071,7 @@ impl App {
         }
         let gap = u * 0.5;
         let n = entries.len() as f32;
-        let h = ((area.y + area.h - y - gap * (n - 1.0)) / n).min(u * 3.6);
+        let h = ((area.bottom() - y - gap * (n - 1.0)) / n).min(u * 4.5);
         let mut out = None;
         for (icon, title, desc, action) in entries {
             if Self::menu_card(Rect::new(area.x, y, area.w, h), icon, title, &desc, u, gfx) {
@@ -996,12 +1123,11 @@ impl App {
     }
 
     fn draw_games_tab(&mut self, area: Rect, u: f32, gfx: &Gfx) -> Option<Action> {
-        let mut y = self.tab_title("Parties", area, u, gfx);
+        let mut y = self.tab_title("Historique", area, u, gfx);
         let fs = (u * 0.9).round();
         let small = (u * 0.75).round().max(pt(9.0));
         let mut out = None;
         let mouse = mouse();
-        let released = is_mouse_button_released(MouseButton::Left);
         let series_button =
             self.mode == Mode::VsComputer && self.series.length > 1 && series::save_dir().is_some();
         let mut bottom = area.y + area.h - u * 1.6;
@@ -1228,7 +1354,7 @@ impl App {
                 small,
                 MUTED,
             );
-            if hover && released && !analyse_hit {
+            if clicked_in(r) && !analyse_hit {
                 // A game still being played is shown live, not as a copy.
                 out = Some(if here {
                     Action::Tab(Tab::Game)
@@ -1293,30 +1419,102 @@ impl App {
         let mut y = self.tab_title("Réglages", area, u, gfx);
         let mut out = None;
         let mouse = mouse();
-        let released = is_mouse_button_released(MouseButton::Left);
         let hs = (u * 0.95).round();
-        // Squeeze the tiles a little on short panels.
-        let tile_h = ((area.h - u * 22.0) / 2.0).clamp(u * 3.4, u * 6.0);
+        let gap = u * 0.5;
+        let ch = u * 2.1;
+        let half = (area.w - gap) / 2.0;
+        let heading = |label: &str, detail: &str, y: f32| {
+            let fs = u * 0.8;
+            let width = text_width(detail, &gfx.fonts.regular, fs);
+            let size = fit_size(label, &gfx.fonts.bold, hs, area.w - width - u);
+            text(label, area.x, y, &gfx.fonts.bold, size, IVORY);
+            text(
+                detail,
+                area.right() - width,
+                y,
+                &gfx.fonts.regular,
+                fs,
+                MUTED,
+            );
+        };
+        if DESKTOP {
+            heading("Affichage", "F11", y);
+            y += u * 0.65;
+            for (i, (label, on)) in [("Fenêtre", false), ("Plein écran", true)]
+                .into_iter()
+                .enumerate()
+            {
+                let r = Rect::new(area.x + i as f32 * (half + gap), y, half, ch);
+                if chip(
+                    r,
+                    label,
+                    &gfx.fonts.regular,
+                    u * 0.86,
+                    self.fullscreen == on,
+                ) {
+                    out = Some(Action::SetFullscreen(on));
+                }
+            }
+            y += ch + u * 1.65;
+        }
+        // The window size and the resolution used to draw the board are
+        // independent. Show the actual current size, including Retina pixels.
+        let pixels = format!("{} × {} px", sw().round(), sh().round());
+        heading("Résolution de rendu", &pixels, y);
+        y += u * 0.65;
+        let choices = resolution_choices(screen_dpi_scale(), self.resolution);
+        let width = (area.w + gap) / choices.len() as f32 - gap;
+        for (k, permille) in choices.into_iter().enumerate() {
+            let r = Rect::new(area.x + k as f32 * (width + gap), y, width, ch);
+            let label = if permille == 1000 {
+                "Native".to_owned()
+            } else {
+                format!("{} %", (u32::from(permille) + 5) / 10)
+            };
+            if chip(
+                r,
+                &label,
+                &gfx.fonts.regular,
+                u * 0.86,
+                self.resolution.abs_diff(permille) <= 5,
+            ) {
+                out = Some(Action::SetResolution(permille));
+            }
+        }
+        y += ch + u * 1.65;
+
+        // Leave room below the previews for orientation and training.
+        let remaining = area.bottom() - y - u * if DESKTOP { 11.4 } else { 8.5 };
+        let tile_h = (remaining / 2.0).clamp(u * 3.4, u * 6.5);
 
         // Pieces.
         text("Pièces", area.x, y, &gfx.fonts.bold, hs, IVORY);
         y += u * 0.5;
         let n = PieceSet::ALL.len() as f32;
-        let gap = u * 0.5;
         let tw = (area.w - gap * (n - 1.0)) / n;
         for (k, set) in PieceSet::ALL.into_iter().enumerate() {
             let r = Rect::new(area.x + k as f32 * (tw + gap), y, tw, tile_h);
             let on = self.piece_set == set;
             let hover = r.contains(mouse);
-            rounded_rect(r, u * 0.5, if hover { BUTTON_HOVER } else { CARD_BG });
+            rounded_rect(
+                r,
+                u * 0.5,
+                if on {
+                    SELECTED
+                } else if hover {
+                    BUTTON_HOVER
+                } else {
+                    CARD_BG
+                },
+            );
             rounded_outline(
                 r,
                 u * 0.5,
-                if on { 2.0 } else { 1.0 },
-                if on { BRASS } else { BRASS_SOFT },
+                if on { u * 0.075 } else { u * 0.05 },
+                if on { BRASS } else { DIVIDER },
             );
             let ps = (r.h - u * 1.8).min(tw * 0.45);
-            let py = r.y + u * 0.3;
+            let py = r.y + (tile_h - u * 1.3 - ps) / 2.0;
             let cx = r.x + r.w / 2.0;
             for (dx, side, kind) in [
                 (-0.95, Side::White, PieceKind::Knight),
@@ -1325,7 +1523,7 @@ impl App {
                 let tex = gfx.art.texture(set, side, kind, ps).clone();
                 draw_texture_ex(
                     &tex,
-                    cx + dx * ps * 1.0 + ps * 0.0,
+                    cx + dx * ps,
                     py,
                     WHITE,
                     DrawTextureParams {
@@ -1334,23 +1532,20 @@ impl App {
                     },
                 );
             }
+            let font = gfx.fonts.label(on);
             text_in(
                 set.label(),
                 Rect::new(r.x, r.y + r.h - u * 1.4, r.w, u * 1.2),
-                if on {
-                    &gfx.fonts.bold
-                } else {
-                    &gfx.fonts.regular
-                },
-                fit_size(set.label(), &gfx.fonts.regular, u * 0.85, r.w * 0.9),
+                font,
+                fit_size(set.label(), font, u * 0.85, r.w * 0.9),
                 if on { BRASS } else { IVORY },
                 true,
             );
-            if hover && released {
+            if clicked_in(r) {
                 out = Some(Action::SetPieces(set));
             }
         }
-        y += tile_h + u * 1.4;
+        y += tile_h + u * 1.65;
 
         // Board.
         text("Échiquier", area.x, y, &gfx.fonts.bold, hs, IVORY);
@@ -1361,12 +1556,22 @@ impl App {
             let r = Rect::new(area.x + k as f32 * (tw + gap), y, tw, tile_h);
             let on = self.board_theme == theme;
             let hover = r.contains(mouse);
-            rounded_rect(r, u * 0.5, if hover { BUTTON_HOVER } else { CARD_BG });
+            rounded_rect(
+                r,
+                u * 0.5,
+                if on {
+                    SELECTED
+                } else if hover {
+                    BUTTON_HOVER
+                } else {
+                    CARD_BG
+                },
+            );
             rounded_outline(
                 r,
                 u * 0.5,
-                if on { 2.0 } else { 1.0 },
-                if on { BRASS } else { BRASS_SOFT },
+                if on { u * 0.075 } else { u * 0.05 },
+                if on { BRASS } else { DIVIDER },
             );
             let (light, dark, frame) = match theme {
                 BoardTheme::Walnut => (
@@ -1383,53 +1588,36 @@ impl App {
             let side = (r.h - u * 2.0).min(tw * 0.6);
             let sq = side / 4.0;
             let ox = r.x + (r.w - side) / 2.0;
-            let oy = r.y + u * 0.3;
-            draw_rectangle(ox - 3.0, oy - 3.0, side + 6.0, side + 6.0, frame);
+            let oy = r.y + (tile_h - u * 1.3 - side) / 2.0;
+            let rim = u * 0.16;
+            draw_rectangle(
+                ox - rim,
+                oy - rim,
+                side + 2.0 * rim,
+                side + 2.0 * rim,
+                frame,
+            );
             for i in 0..4 {
                 for j in 0..4 {
                     let c = if (i + j) % 2 == 0 { light } else { dark };
                     draw_rectangle(ox + i as f32 * sq, oy + j as f32 * sq, sq, sq, c);
                 }
             }
+            let font = gfx.fonts.label(on);
             text_in(
                 theme.label(),
                 Rect::new(r.x, r.y + r.h - u * 1.4, r.w, u * 1.2),
-                if on {
-                    &gfx.fonts.bold
-                } else {
-                    &gfx.fonts.regular
-                },
-                fit_size(theme.label(), &gfx.fonts.regular, u * 0.85, r.w * 0.9),
+                font,
+                fit_size(theme.label(), font, u * 0.85, r.w * 0.9),
                 if on { BRASS } else { IVORY },
                 true,
             );
-            if hover && released {
+            if clicked_in(r) {
                 out = Some(Action::SetBoard(theme));
             }
         }
-        y += tile_h + u * 1.4;
+        y += tile_h + u * 1.65;
 
-        // Render resolution: the screen's optimal one and lower ones.
-        let ch = u * 2.0;
-        let half = (area.w - gap) / 2.0;
-        text("Résolution", area.x, y, &gfx.fonts.bold, hs, IVORY);
-        y += u * 0.5;
-        let choices = resolution_choices();
-        for (k, (permille, label)) in choices.iter().enumerate() {
-            let r = Rect::new(
-                area.x + (k % 2) as f32 * (half + gap),
-                y + (k / 2) as f32 * (ch + gap),
-                half,
-                ch,
-            );
-            let on = (self.resolution as i32 - *permille as i32).abs() <= 5;
-            if chip(r, label, &gfx.fonts.regular, u * 0.85, on) {
-                out = Some(Action::SetResolution(*permille));
-            }
-        }
-        y += choices.len().div_ceil(2) as f32 * (ch + gap) - gap + u * 1.4;
-
-        // Orientation and mode.
         text("Orientation", area.x, y, &gfx.fonts.bold, hs, IVORY);
         y += u * 0.5;
         for (k, (label, flipped)) in [("Blancs en bas", false), ("Noirs en bas", true)]
@@ -1463,32 +1651,48 @@ impl App {
     }
 }
 
-/// Resolutions offered in the settings, in thousandths of the screen's
-/// optimal one, with their labels ("2960 × 1880 (optimale)").
-pub fn resolution_choices() -> Vec<(u16, String)> {
-    let dpi = screen_dpi_scale().max(0.25);
-    let (w, h) = (screen_width() * dpi, screen_height() * dpi);
-    let mut v: Vec<u16> = vec![1000, 750, 500];
-    // "Standard": one drawing unit per point, as before (high-DPI screens).
-    let standard = (1000.0 / dpi).round() as u16;
-    if dpi > 1.05 && !v.iter().any(|p| (*p as i32 - standard as i32).abs() < 60) {
-        v.push(standard);
+/// Relative to the native framebuffer. Keep the one-pixel-per-point
+/// option on monitors where it differs noticeably from a standard preset.
+fn resolution_choices(dpi: f32, current: u16) -> Vec<u16> {
+    let mut values = vec![1000u16, 750, 500];
+    if dpi > 1.05 {
+        let standard = (1000.0 / dpi).round() as u16;
+        if values.iter().all(|p| p.abs_diff(standard) >= 60) {
+            values.push(standard);
+        }
     }
-    v.sort_unstable_by(|a, b| b.cmp(a));
-    v.into_iter()
-        .map(|p| {
-            let k = p as f32 / 1000.0;
-            let size = format!("{} × {}", (w * k).round(), (h * k).round());
-            let label = if p == 1000 {
-                format!("{size} (optimale)")
-            } else if p == standard && dpi > 1.05 {
-                format!("{size} (standard)")
-            } else {
-                size
-            };
-            (p, label)
-        })
-        .collect()
+    // Keep a saved monitor-specific choice visible after switching screens.
+    if values.iter().all(|p| p.abs_diff(current) > 5) {
+        values.push(current);
+    }
+    values.sort_unstable_by(|a, b| b.cmp(a));
+    values
+}
+
+fn sidebar_button(r: Rect, icon: Icon, label: &str, selected: bool, u: f32, gfx: &Gfx) -> bool {
+    let hover = r.contains(mouse());
+    let (bg, fg) = if selected {
+        (SELECTED, BRASS)
+    } else if hover {
+        (BUTTON_HOVER, IVORY)
+    } else {
+        (PANEL_BG, MUTED)
+    };
+    if hover || selected {
+        rounded_rect(r, u * 0.48, bg);
+    }
+    draw_icon(
+        icon,
+        vec2(r.x + u * 1.46, r.center().y),
+        u * 1.24,
+        fg,
+        if selected { PANEL_BG } else { bg },
+    );
+    let area = Rect::new(r.x + u * 2.8, r.y, r.w - u * 3.2, r.h);
+    let font = gfx.fonts.label(selected);
+    let fs = fit_size(label, font, u * 0.92, area.w);
+    text_in(label, area, font, fs, fg, false);
+    clicked_in(r)
 }
 
 /// A full-width button with an icon before its label.
@@ -1516,4 +1720,17 @@ fn nav_label_button(r: Rect, icon: Icon, label: &str, u: f32, gfx: &Gfx) -> bool
         color,
     );
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolution_choices;
+
+    #[test]
+    fn native_and_reduced_resolutions_follow_the_monitor() {
+        assert_eq!(resolution_choices(1.0, 1000), [1000, 750, 500]);
+        assert_eq!(resolution_choices(2.0, 500), [1000, 750, 500]);
+        assert_eq!(resolution_choices(1.5, 1000), [1000, 750, 667, 500]);
+        assert_eq!(resolution_choices(1.0, 667), [1000, 750, 667, 500]);
+    }
 }

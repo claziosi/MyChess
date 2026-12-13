@@ -688,7 +688,7 @@ impl App {
         let mut close = false;
         let mut start = false;
         let title = "Analyse de la partie";
-        let tsize = fit_size(title, &gfx.fonts.title, u * 1.4, inner.w);
+        let tsize = fit_size(title, &gfx.fonts.title, u * 1.3, inner.w);
         text_in(
             title,
             Rect::new(inner.x, inner.y, inner.w, u * 2.0),
@@ -724,7 +724,7 @@ impl App {
                 .enumerate()
                 {
                     let r = Rect::new(inner.x + k as f32 * (cw + u * 0.6), y, cw, u * 2.0);
-                    if chip(r, label, &gfx.fonts.bold, u * 0.95, st.analyser == a)
+                    if chip(r, label, &gfx.fonts.regular, u * 0.95, st.analyser == a)
                         && (a == Analyser::MyChess || sf_ok)
                     {
                         st.analyser = a;
@@ -743,7 +743,7 @@ impl App {
                 let cw3 = (inner.w - u * 1.2) / 3.0;
                 for (k, d) in Depth::ALL.into_iter().enumerate() {
                     let r = Rect::new(inner.x + k as f32 * (cw3 + u * 0.6), y, cw3, u * 2.0);
-                    if chip(r, d.label(), &gfx.fonts.bold, u * 0.95, st.depth == d) {
+                    if chip(r, d.label(), &gfx.fonts.regular, u * 0.95, st.depth == d) {
                         st.depth = d;
                     }
                 }

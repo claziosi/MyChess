@@ -1,6 +1,6 @@
 //! Procedural wood textures for the board and its frame, and the backdrop.
-//! Everything is generated at the exact pixel size of the screen, so there are
-//! no image files to ship and nothing gets blurry when scaled.
+//! The board is generated at its exact pixel size. The backdrop is a small,
+//! reusable gradient independent of the window size.
 
 use macroquad::prelude::*;
 
@@ -156,9 +156,80 @@ fn put(buf: &mut [u8], w: usize, x: usize, y: usize, c: Rgb) {
     buf[i + 3] = 255;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BoardSpec {
+    sq: u32,
+    border: u32,
+    theme: BoardTheme,
+}
+
+/// Keep a single CPU job in flight. OpenGL textures are only ever created
+/// on the main thread, and stale results never replace the current board.
+#[derive(Default)]
+pub struct BoardCache {
+    current: Option<(BoardSpec, Texture2D)>,
+    pending: Option<(BoardSpec, f64)>,
+    worker: Option<std::thread::JoinHandle<(BoardSpec, Image)>>,
+}
+
+impl BoardCache {
+    fn upload(&mut self, spec: BoardSpec, pixels: Image) {
+        let tex = Texture2D::from_image(&pixels);
+        tex.set_filter(FilterMode::Linear);
+        self.current = Some((spec, tex));
+    }
+
+    pub fn texture(&mut self, sq: u32, border: u32, theme: BoardTheme) -> &Texture2D {
+        let wanted = BoardSpec { sq, border, theme };
+        if self.worker.as_ref().is_some_and(|job| job.is_finished()) {
+            let job = self.worker.take().unwrap();
+            if let Ok((spec, image)) = job.join() {
+                if spec == wanted {
+                    self.upload(spec, image);
+                }
+            }
+        }
+        // On launch or a theme change, show a small preview immediately.
+        // On a resize, stretch the previous board until the window settles.
+        if self.current.as_ref().is_none_or(|(s, _)| s.theme != theme) {
+            let preview = if sq <= 40 {
+                wanted
+            } else {
+                BoardSpec {
+                    sq: 40,
+                    border: 13,
+                    theme,
+                }
+            };
+            self.upload(preview, board_image(preview));
+        }
+        let now = get_time();
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(spec, _)| *spec == wanted)
+        {
+            self.pending = None;
+        } else if let Some((_, since)) = self.pending.filter(|(s, _)| *s == wanted) {
+            if self.worker.is_none() && now - since >= 0.15 {
+                let job = std::thread::Builder::new()
+                    .name("board".into())
+                    .spawn(move || (wanted, board_image(wanted)));
+                match job {
+                    Ok(job) => self.worker = Some(job),
+                    Err(_) => self.upload(wanted, board_image(wanted)),
+                }
+            }
+        } else {
+            self.pending = Some((wanted, now));
+        }
+        &self.current.as_ref().unwrap().1
+    }
+}
+
 /// Generates the full board image: a mahogany frame of `border` pixels around
 /// 8x8 inlaid squares of `sq` pixels (maple and walnut).
-pub fn board_texture(sq: u32, border: u32, theme: BoardTheme) -> Texture2D {
+fn board_image(BoardSpec { sq, border, theme }: BoardSpec) -> Image {
     let (light_sp, dark_sp, frame_sp) = match theme {
         BoardTheme::Walnut => (&MAPLE, &WALNUT, &MAHOGANY),
         BoardTheme::Maple => (&PALE_MAPLE, &CHERRY, &TEAK),
@@ -191,8 +262,8 @@ pub fn board_texture(sq: u32, border: u32, theme: BoardTheme) -> Texture2D {
                 // Grain runs vertically; each square has its own offset.
                 let mut c = wood(
                     sp,
-                    fx + seed as f32 * 37.0,
-                    fy + seed as f32 * 91.0,
+                    fx + seed as f32 * 37.0 * scale,
+                    fy + seed as f32 * 91.0 * scale,
                     scale,
                     seed,
                 );
@@ -242,14 +313,16 @@ pub fn board_texture(sq: u32, border: u32, theme: BoardTheme) -> Texture2D {
         }
     }
 
-    let tex = Texture2D::from_rgba8(size as u16, size as u16, &buf);
-    tex.set_filter(FilterMode::Nearest);
-    tex
+    Image {
+        bytes: buf,
+        width: size as u16,
+        height: size as u16,
+    }
 }
 
-/// A dark, warm backdrop with a vignette (generated small, drawn stretched).
-pub fn backdrop_texture(w: u32, h: u32) -> Texture2D {
-    let (tw, th) = ((w / 4).max(16), (h / 4).max(16));
+/// A soft vignette, reused across window resizes and resolution changes.
+pub fn backdrop_texture() -> Texture2D {
+    let (tw, th) = (384, 256);
     let mut buf = vec![0u8; (tw * th * 4) as usize];
     let center = vec2(tw as f32 * 0.4, th as f32 * 0.35);
     let reach = (tw as f32).hypot(th as f32) * 0.75;
@@ -258,8 +331,8 @@ pub fn backdrop_texture(w: u32, h: u32) -> Texture2D {
             let d = vec2(x as f32, y as f32).distance(center) / reach;
             let k = (1.0 - d * d).clamp(0.0, 1.0);
             let n = fbm(x as f32 * 0.05, y as f32 * 0.05, 99, 3);
-            let c = Rgb(0.07, 0.065, 0.06)
-                .lerp(Rgb(0.20, 0.16, 0.12), k)
+            let c = Rgb(0.026, 0.052, 0.052)
+                .lerp(Rgb(0.095, 0.176, 0.158), k)
                 .scale(0.96 + 0.08 * n);
             put(&mut buf, tw as usize, x as usize, y as usize, c);
         }

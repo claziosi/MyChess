@@ -3,33 +3,47 @@
 Jeu d'échecs multiplateforme écrit **100 % en Rust** avec [macroquad](https://macroquad.rs) :
 Android, iOS, Windows, macOS (et Linux).
 
+Sur ordinateur, MyChess démarre en **plein écran** au premier lancement.
+Utilisez **F11** ou **Réglages → Affichage** pour passer en fenêtre et revenir
+en plein écran. L'application mémorise ce choix. **Échap** ferme d'abord la
+fenêtre de configuration ou d'entraînement si elle est ouverte.
+
+- **Affichage 4K et Retina**. Dans **Réglages → Résolution de rendu**, choisissez
+  **Native** pour utiliser tous les pixels disponibles. La taille de rendu
+  s'affiche en pixels. Les options 75 % et 50 % réduisent la définition des
+  textures sans changer la taille de la fenêtre.
+- **Navigation**. Sur écran large, le menu se trouve à gauche, l'échiquier
+  entre les deux joueurs et la feuille de partie à droite. Si la fenêtre
+  rétrécit, les onglets passent au-dessus du panneau. En portrait, ils
+  restent en bas de l'écran.
+- **Partie**. Les coups des Blancs et des Noirs sont numérotés et présentés
+  en deux colonnes. Cliquez sur un coup pour retrouver la position ou utilisez
+  les commandes de lecture. Le volet Détails affiche la cadence, les joueurs
+  et les statistiques du moteur en mode paysage.
+- **Apparence**. Trois jeux de pièces (Classiques, Modernes, Staunton) et deux
+  échiquiers (noyer et érable clair) sont proposés dans Réglages.
+
+<details>
+<summary>Captures de la version précédente</summary>
+
 <img src="docs/desktop.png" width="600" alt="Ordinateur"> <img src="docs/mobile.png" width="210" alt="Mobile">
 
 <img src="docs/erable-staunton.png" width="600" alt="Échiquier érable clair et pièces Staunton">
 
-- **Interface à onglets** : les joueurs (portrait, pendule, pièces prises) au-dessus
-  et au-dessous de l'échiquier, et à droite une barre d'outils à icônes
-  (Partie, Nouvelle partie, Analyse, Parties, Réglages). L'onglet Partie laisse
-  presque toute la place à la feuille de partie (coups numérotés en deux colonnes,
-  avec figurines), aux boutons début / précédent / lecture / suivant / fin et à
-  une rangée d'icônes (annuler, abandonner, tourner, PGN, analyser). Sur mobile,
-  les onglets passent en bas de l'écran.
-- **Réglages** : trois jeux de pièces (Classiques, Modernes, Staunton), deux
-  échiquiers (noyer, érable clair) et la résolution de rendu. Par défaut l'app
-  dessine à la résolution optimale de l'écran (un point = un pixel réel, net sur
-  Retina et écrans haute densité) ; des résolutions plus basses sont proposées.
+</details>
+
 - **Parties enregistrées automatiquement** : chaque partie jouée est enregistrée
   au fil des coups, un fichier PGN par partie, dans `Documents/MyChess/parties`
   (stockage privé de l'app sur Android et iOS), avec son type dans le tag
   `MyChessMode` : contre l'ordinateur, deux joueurs, en ligne sur FICS ou sur
-  Lichess. L'onglet Parties les liste (filtre par type, gain / perte / nulle) et
-  rouvre n'importe laquelle pour la rejouer ou l'analyser L'analyse d'une partie
+  Lichess. L'onglet Historique (Archives en mode compact) permet de filtrer les
+  parties par type et de les rouvrir pour les rejouer ou les analyser. L'analyse
   (notes /100, classement des coups, moteur) est gardée à côté d'elle
   (`.analyse`) : elle réapparaît sans relancer le moteur, et la liste affiche
   la note de précision de chaque joueur. Une partie pas encore analysée
   s'analyse depuis la liste (bouton « Analyser », en arrière-plan, plusieurs à
   la fois), et « Analyser » dans l'historique FICS ou Lichess range la partie
-  dans Parties avec son analyse.
+  dans l'historique local avec son analyse.
 - **Préférences conservées** entre deux lancements dans
   `Documents/MyChess/reglages.txt` : pièces, échiquier, résolution, adversaire,
   cadence, série, couleur, threads, NNUE, filtres et offres en ligne, moteur et
@@ -81,7 +95,8 @@ MyChess/
 │   ├── examples/match.rs       matchs contre Stockfish pour mesurer l'Elo
 │   └── tests/           tests (perft de référence, règles spéciales, IA)
 ├── src/               application macroquad
-│   ├── main.rs          mise en page, entrées, rendu, boucle de jeu
+│   ├── main.rs          entrées, rendu, boucle de jeu
+│   ├── layout.rs        disposition des menus, des joueurs et du plateau
 │   ├── panel.rs         panneau à onglets : barre d'outils, coups, navigation, réglages
 │   ├── icons.rs         icônes dessinées (barre d'outils, boutons) et infobulles
 │   ├── assets.rs        polices et pièces SVG embarquées, rendu resvg
@@ -102,9 +117,10 @@ Prérequis : [Rust](https://rustup.rs) (stable).
 cargo run --release
 ```
 
-Raccourcis clavier : `U` ou `Retour arrière` annuler, `F` tourner le plateau,
-`P` changer de jeu de pièces, `←` `→` `Début` `Fin` parcourir la partie,
-`S` sauver en PGN.
+Utilisez `F11` pour basculer entre les deux modes d'affichage et `Échap` pour
+quitter le plein écran. `U` ou `Retour arrière` annule le dernier coup, `F`
+tourne le plateau, `P` change le jeu de pièces et `S` enregistre le PGN.
+Les touches `←`, `→`, `Début` et `Fin` permettent de parcourir la partie.
 
 Pour démarrer depuis une position précise (pratique pour déboguer) :
 
@@ -121,14 +137,20 @@ Sous Linux, il faut les bibliothèques système :
 
 ### macOS
 
-`cargo build --release` produit `target/release/mychess`. Pour en faire une
-application `.app` double-cliquable, le plus simple est
-[cargo-bundle](https://github.com/burtonageo/cargo-bundle) :
-`cargo install cargo-bundle && cargo bundle --release`.
+`cargo build --release` produit `target/release/mychess`. Pour créer l'application
+universelle `build-apple/MyChess.app` (Apple Silicon et Intel) avec le réseau
+Stockfish et son icône, utilisez le script du projet sur un Mac avec Xcode.
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+./ci/apple-package.sh macos
+```
+
+Le script crée aussi l'archive `dist/MyChess-macos-universal.zip`.
 
 ## Mode tournoi et Stockfish
 
-« Nouvelle série… » ouvre le choix de l'adversaire, puis de la cadence, du nombre
+« Nouvelle partie → Contre l’ordinateur » ouvre le choix de l'adversaire, puis de la cadence, du nombre
 de parties, de vos pièces pour la première partie (elles alternent ensuite) et
 du nombre de threads de calcul.
 
@@ -262,7 +284,7 @@ votre ordinateur. Aucune donnée ni réseau de Stockfish n'est utilisé.
   `mychess.nnue` (dernier réseau), `generations/gen-NNNN.nnue`, `total.txt`
   et `journal.txt`. On peut quitter et reprendre le lendemain sans rien perdre ;
   un apprentissage interrompu recommence à la reprise.
-- Dans **Nouvelle série…**, quand MyChess joue à pleine puissance (match
+- Dans **Nouvelle partie → Configurer une série**, quand MyChess joue à pleine puissance (match
   moteur contre moteur, ou le personnage le plus fort), **Évaluation de
   MyChess** propose *Classique* ou *NNUE (génération N)*. Un nouveau réseau
   terminé pendant que l'on joue est pris dès la partie suivante.
