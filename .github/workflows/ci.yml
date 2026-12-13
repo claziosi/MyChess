@@ -16,6 +16,14 @@ on:
         type: choice
         options: [toutes, macos, windows, android]
         default: toutes
+      firebase:
+        description: Envoyer l'APK aux testeurs (Firebase App Distribution)
+        type: boolean
+        default: false
+      notes:
+        description: Notes de version pour les testeurs (facultatif)
+        type: string
+        default: ''
 
 env:
   CARGO_TERM_COLOR: always
@@ -119,7 +127,29 @@ jobs:
       # The network goes into the APK assets (stockfish/nets), once for all ABIs.
       - name: Stockfish network (cached on the agent)
         run: tools/fetch-stockfish-net.sh
+      # Each build gets a higher versionCode so testers' phones see it as an update.
+      - name: Version code = build number
+        run: sed -i 's/^\[package\.metadata\.android\]$/&\nversion_code = ${{ github.run_number }}/' Cargo.toml
       - run: cargo quad-apk build --release
+      # cargo-quad-apk signs with the agent's debug key (~/.android/debug.keystore).
+      # When the ANDROID_KEYSTORE secrets exist, re-sign with the release key instead,
+      # so the signature no longer depends on the agent.
+      - name: Release signature (if the keystore secrets are set)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "No release keystore: keeping the debug signature"; exit 0; fi
+          ks="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$ks"' EXIT
+          (umask 077; printf '%s' "$KEYSTORE_B64" | base64 -d > "$ks")
+          APK=$(ls target/android-artifacts/release/apk/*.apk)
+          # Same password for the key and the keystore unless ANDROID_KEY_PASSWORD is set.
+          export KEY_PASS="${KEY_PASS:-$KS_PASS}"
+          apksigner sign --ks "$ks" --ks-pass env:KS_PASS --ks-key-alias "$KEY_ALIAS" \
+            --key-pass env:KEY_PASS "$APK"
       - name: Check target SDK
         run: |
           APK=$(ls target/android-artifacts/release/apk/*.apk)
@@ -158,6 +188,42 @@ jobs:
           path: |
             dist/MyChess-ios-unsigned.zip
             dist/MyChess-ios-simulator.zip
+
+  # Sends the APK to Firebase App Distribution. Needs (repository settings):
+  #  - secret FIREBASE_SERVICE_ACCOUNT: JSON key of a service account with the
+  #    "Firebase App Distribution Admin" role;
+  #  - variable FIREBASE_ANDROID_APP_ID (optional): another Android app id than MyChess's;
+  #  - variable FIREBASE_TESTER_GROUPS (optional): group aliases, comma-separated.
+  firebase:
+    name: Envoyer aux testeurs (Firebase)
+    if: inputs.firebase
+    needs: android
+    runs-on: [self-hosted, Linux]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mychess-android
+          path: firebase-dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Firebase App Distribution
+        env:
+          # Not a secret: the variable only overrides it (another Firebase project).
+          APP_ID: ${{ vars.FIREBASE_ANDROID_APP_ID || '1:178014158799:android:b12814506a81fd581cdcba' }}
+          GROUPS: ${{ vars.FIREBASE_TESTER_GROUPS }}
+          SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          [ -n "$APP_ID" ] || { echo "::error::Repository variable FIREBASE_ANDROID_APP_ID is missing"; exit 1; }
+          [ -n "$SA_JSON" ] || { echo "::error::Secret FIREBASE_SERVICE_ACCOUNT is missing"; exit 1; }
+          creds="$RUNNER_TEMP/firebase-sa.json"
+          trap 'rm -f "$creds"' EXIT
+          (umask 077; printf '%s' "$SA_JSON" > "$creds")
+          [ -n "$NOTES" ] || NOTES="MyChess build ${{ github.run_number }} ($GITHUB_REF_NAME, ${GITHUB_SHA::7})"
+          GOOGLE_APPLICATION_CREDENTIALS="$creds" npx --yes firebase-tools@15 \
+            appdistribution:distribute firebase-dist/MyChess-android.apk \
+            --app "$APP_ID" --release-notes "$NOTES" ${GROUPS:+--groups "$GROUPS"}
 
   release:
     name: Publier la version
