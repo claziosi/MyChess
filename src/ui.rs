@@ -222,19 +222,22 @@ pub fn fit_size(s: &str, font: &Font, size: f32, max_w: f32) -> f32 {
     sz
 }
 
-/// Wraps `s` to `max_w`, returning the lines.
+/// Wraps `s` to `max_w`, returning the lines. Words break at spaces, and
+/// Chinese or Japanese text (written without spaces) between characters.
 pub fn wrap(s: &str, font: &Font, size: f32, max_w: f32) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
-    for word in s.split(' ') {
+    for (unit, spaced) in wrap_units(s) {
         let candidate = if line.is_empty() {
-            word.to_string()
+            unit.clone()
+        } else if spaced {
+            format!("{line} {unit}")
         } else {
-            format!("{line} {word}")
+            format!("{line}{unit}")
         };
         if !line.is_empty() && text_width(&candidate, font, size) > max_w {
             lines.push(std::mem::take(&mut line));
-            line = word.to_string();
+            line = unit;
         } else {
             line = candidate;
         }
@@ -243,6 +246,57 @@ pub fn wrap(s: &str, font: &Font, size: f32, max_w: f32) -> Vec<String> {
         lines.push(line);
     }
     lines
+}
+
+/// Characters written without spaces between them (CJK ideographs, kana,
+/// full-width forms).
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32,
+        0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+}
+
+/// Punctuation that must not start a line (it stays with what precedes).
+fn no_line_start(c: char) -> bool {
+    "。、，．！？）」』】：；…・ー".contains(c)
+}
+
+/// The pieces a line can break between, each with whether a space
+/// separates it from the previous one.
+fn wrap_units(s: &str) -> Vec<(String, bool)> {
+    let mut units: Vec<(String, bool)> = Vec::new();
+    for word in s.split(' ') {
+        let mut spaced = true;
+        let mut cur = String::new();
+        for c in word.chars() {
+            if is_cjk(c) {
+                if no_line_start(c) && cur.is_empty() {
+                    if let Some(last) = units.last_mut().filter(|_| !spaced) {
+                        last.0.push(c);
+                        continue;
+                    }
+                }
+                if !cur.is_empty() {
+                    units.push((std::mem::take(&mut cur), spaced));
+                    spaced = false;
+                }
+                if no_line_start(c) {
+                    if let Some(last) = units.last_mut().filter(|_| !spaced) {
+                        last.0.push(c);
+                        continue;
+                    }
+                }
+                units.push((c.to_string(), spaced));
+                spaced = false;
+            } else {
+                // Latin text right after CJK characters (no space).
+                cur.push(c);
+            }
+        }
+        if !cur.is_empty() || spaced {
+            units.push((cur, spaced));
+        }
+    }
+    units
 }
 
 /// A rounded button. Returns true when it is tapped/clicked (on release).
@@ -505,5 +559,41 @@ impl TextField {
             }
         }
         submit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap_units;
+
+    fn units(s: &str) -> Vec<(String, bool)> {
+        wrap_units(s)
+    }
+
+    #[test]
+    fn latin_text_breaks_at_spaces() {
+        assert_eq!(
+            units("Your move now"),
+            [
+                ("Your".into(), true),
+                ("move".into(), true),
+                ("now".into(), true)
+            ]
+        );
+    }
+
+    #[test]
+    fn cjk_text_breaks_between_characters() {
+        // Punctuation stays with the character before it.
+        assert_eq!(
+            units("轮到你。F11 键"),
+            [
+                ("轮".into(), true),
+                ("到".into(), false),
+                ("你。".into(), false),
+                ("F11".into(), false),
+                ("键".into(), true),
+            ]
+        );
     }
 }

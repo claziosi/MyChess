@@ -169,7 +169,7 @@ impl App {
         }
         if self.online_busy() {
             self.toast = Some((
-                "Partie en ligne en cours : terminez-la ou abandonnez d'abord".into(),
+                tr("Partie en ligne en cours : terminez-la ou abandonnez d'abord").into(),
                 get_time(),
             ));
             return;
@@ -219,16 +219,16 @@ impl App {
             || p.flagged.is_some()
             || !matches!(p.game.status(), GameStatus::Ongoing);
         let state = if over {
-            "Partie terminée"
+            tr("Partie terminée")
         } else {
-            "Partie en cours"
+            tr("Partie en cours")
         };
         let mut line = match names {
             Some(n) => format!("{state} : {n}"),
             None => state.to_string(),
         };
         if moves > 0 && !over {
-            line.push_str(&format!(" · coup {moves}"));
+            line.push_str(&tr!(" · coup {moves}", moves));
         }
         Some(line)
     }

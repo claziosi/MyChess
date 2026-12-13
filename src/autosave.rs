@@ -5,12 +5,16 @@
 use super::*;
 use crate::storage::{self, GameKind, SavedGame};
 
+/// The player's name in the saved games against the computer (kept in
+/// French in the files, translated where shown).
+pub const PLAYER: &str = n_("Joueur");
+
 impl App {
     /// The name is ours: "Joueur" against the computer, our handle on FICS
     /// or Lichess.
     pub fn is_me(&self, name: &str) -> bool {
         let same = |h: &str| !h.is_empty() && name.eq_ignore_ascii_case(h);
-        name == "Joueur"
+        name == PLAYER
             || same(&self.online.user.text)
             || same(&self.online.session.me)
             || same(&self.online.lichess.me)
@@ -120,7 +124,7 @@ impl App {
         } else if storage::write_game(&path, &pgn).is_err() {
             // Tried once per change only.
             self.toast = Some((
-                "Impossible d'enregistrer la partie dans le dossier de MyChess".into(),
+                tr("Impossible d'enregistrer la partie dans le dossier de MyChess").into(),
                 get_time(),
             ));
         }
@@ -193,7 +197,7 @@ impl App {
                 };
                 if storage::write_game(&path, &pgn).is_err() {
                     self.toast = Some((
-                        "Impossible d'enregistrer la partie dans le dossier de MyChess".into(),
+                        tr("Impossible d'enregistrer la partie dans le dossier de MyChess").into(),
                         get_time(),
                     ));
                     return false;
@@ -213,7 +217,7 @@ impl App {
     /// Puts a saved game on the board.
     pub fn open_saved_info(&mut self, info: SavedGame) {
         let Ok(text) = std::fs::read_to_string(&info.path) else {
-            self.toast = Some(("Impossible de lire cette partie".into(), get_time()));
+            self.toast = Some((tr("Impossible de lire cette partie").into(), get_time()));
             self.saved_games = None;
             return;
         };
@@ -332,7 +336,7 @@ impl App {
         let (mode, rival, human, autoplay, use_nnue) = match g.kind? {
             GameKind::TwoPlayers => (Mode::TwoPlayers, self.rival, Side::White, false, false),
             GameKind::Computer => {
-                let ours = |n: &str| n == "Joueur" || n.starts_with("MyChess");
+                let ours = |n: &str| n == PLAYER || n.starts_with("MyChess");
                 let human = match (ours(&g.white), ours(&g.black)) {
                     (true, false) => Side::White,
                     (false, true) => Side::Black,
@@ -347,7 +351,7 @@ impl App {
                 if matches!(rival, Rival::Stockfish(_)) && self.stockfish_source.is_none() {
                     return None;
                 }
-                let autoplay = mine != "Joueur";
+                let autoplay = mine != PLAYER;
                 let use_nnue = mine.starts_with("MyChess NNUE") && self.nnue.is_some();
                 (Mode::VsComputer, rival, human, autoplay, use_nnue)
             }
@@ -369,16 +373,22 @@ impl App {
     /// new game starts.
     pub fn resume_saved(&mut self, info: SavedGame) {
         let Some(plan) = self.resume_plan(&info) else {
-            self.toast = Some(("Cette partie ne peut pas être reprise".into(), get_time()));
+            self.toast = Some((
+                tr("Cette partie ne peut pas être reprise").into(),
+                get_time(),
+            ));
             return;
         };
         let Ok(text) = std::fs::read_to_string(&info.path) else {
-            self.toast = Some(("Impossible de lire cette partie".into(), get_time()));
+            self.toast = Some((tr("Impossible de lire cette partie").into(), get_time()));
             return;
         };
         let game = storage::game_from_pgn(&text);
         if game.ply_count() != storage::san_count(&text) {
-            self.toast = Some(("Cette partie ne peut pas être reprise".into(), get_time()));
+            self.toast = Some((
+                tr("Cette partie ne peut pas être reprise").into(),
+                get_time(),
+            ));
             return;
         }
         let tags = storage::tags(&text);
@@ -422,6 +432,6 @@ impl App {
         });
         self.saved_games = None;
         self.tab = Tab::Game;
-        self.toast = Some(("Partie reprise".into(), get_time()));
+        self.toast = Some((tr("Partie reprise").into(), get_time()));
     }
 }

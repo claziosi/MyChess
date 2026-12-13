@@ -130,6 +130,7 @@ impl App {
     pub fn prefs_text(&self) -> String {
         let o = &self.online;
         let mut lines: Vec<(&str, String)> = vec![
+            ("langue", i18n::current().code().into()),
             ("pieces", name_of(self.piece_set, &PIECES).into()),
             ("echiquier", name_of(self.board_theme, &BOARDS).into()),
             ("noirs_en_bas", flag(self.flipped)),
@@ -200,6 +201,11 @@ impl App {
             let on = v == "1";
             let o = &mut self.online;
             match k.trim() {
+                "langue" => {
+                    if let Some(l) = i18n::Lang::from_code(v) {
+                        i18n::set(l);
+                    }
+                }
                 "pieces" => self.piece_set = pick(v, &PIECES).unwrap_or(self.piece_set),
                 "echiquier" => self.board_theme = pick(v, &BOARDS).unwrap_or(self.board_theme),
                 "noirs_en_bas" => self.flipped = on,

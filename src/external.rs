@@ -2,6 +2,7 @@
 //! (crate `stockfish-embedded`, GPLv3): nothing to install. Builds without the
 //! `stockfish` feature can still use a Stockfish executable on desktop.
 
+use crate::i18n::tr;
 use chess_engine::{Move, Position};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,7 +47,7 @@ impl SfStrength {
     pub fn label(self) -> String {
         match self {
             SfStrength::Elo(e) => format!("{e}"),
-            SfStrength::Full => "Pleine puissance".to_string(),
+            SfStrength::Full => tr("Pleine puissance").to_string(),
         }
     }
 }
@@ -64,7 +65,7 @@ pub enum Source {
 impl Source {
     pub fn describe(&self) -> String {
         match self {
-            Source::Embedded => "Stockfish 19 · intégré à MyChess".to_string(),
+            Source::Embedded => tr("Stockfish 19 · intégré à MyChess").to_string(),
             Source::External(p) => p.display().to_string(),
         }
     }
@@ -86,6 +87,7 @@ pub fn find_stockfish() -> Option<Source> {
 
 #[cfg(feature = "stockfish")]
 mod embedded {
+    use crate::i18n::tr;
     use std::path::PathBuf;
     use stockfish_embedded as sf;
 
@@ -176,7 +178,7 @@ mod embedded {
     pub fn start() -> std::io::Result<sf::Engine> {
         if !sf::has_network() {
             let bytes = read_net()
-                .ok_or_else(|| std::io::Error::other("réseau NNUE de Stockfish introuvable"))?;
+                .ok_or_else(|| std::io::Error::other(tr("réseau NNUE de Stockfish introuvable")))?;
             sf::set_network(bytes);
         }
         sf::Engine::start().map_err(std::io::Error::other)
@@ -320,7 +322,7 @@ impl UciEngine {
                 }
             }
             #[allow(unreachable_patterns)]
-            _ => return Err(std::io::Error::other("Stockfish indisponible")),
+            _ => return Err(std::io::Error::other(tr("Stockfish indisponible"))),
         };
         let mut e = UciEngine {
             link,

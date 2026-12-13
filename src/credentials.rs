@@ -101,9 +101,9 @@ mod store {
     }
 
     pub const WHERE: &str = if cfg!(windows) {
-        "Gestionnaire d'identification Windows"
+        crate::i18n::n_("Gestionnaire d'identification Windows")
     } else {
-        "trousseau du système"
+        crate::i18n::n_("trousseau du système")
     };
 }
 
@@ -147,9 +147,9 @@ mod store {
     }
 
     pub const WHERE: &str = if cfg!(target_os = "android") {
-        "stockage privé de l'application"
+        crate::i18n::n_("stockage privé de l'application")
     } else {
-        "fichier privé (~/.config/mychess)"
+        crate::i18n::n_("fichier privé (~/.config/mychess)")
     };
 }
 

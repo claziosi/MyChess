@@ -16,6 +16,7 @@ use crate::fics::{
     ChatMsg, ConnState, GameEnd, GameEntry, GameType, HistoryEntry, Lobby, MoveList, Notice, Offer,
     Seek, Style12,
 };
+use crate::i18n::{n_, tr};
 use chess_engine::{Color, Move, Position};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -167,15 +168,15 @@ fn random_bytes(n: usize) -> Vec<u8> {
     v
 }
 
-/// French name of a Lichess speed.
+/// Name of a Lichess speed, in the current language.
 pub fn speed_label(speed: &str) -> &'static str {
     match speed {
-        "ultraBullet" => "ultrabullet",
-        "bullet" => "bullet",
-        "blitz" => "blitz",
-        "rapid" => "rapide",
-        "classical" => "classique",
-        "correspondence" => "correspondance",
+        "ultraBullet" => tr("ultrabullet"),
+        "bullet" => tr("bullet"),
+        "blitz" => tr("blitz"),
+        "rapid" => tr("rapide"),
+        "classical" => tr("classique"),
+        "correspondence" => tr("correspondance"),
         _ => "",
     }
 }
@@ -220,7 +221,7 @@ fn player_name(p: &Value) -> String {
     if ai > 0 {
         return format!("IA-Lichess-{ai}");
     }
-    "Anonyme".to_string()
+    tr("Anonyme").to_string()
 }
 
 fn player_id(p: &Value) -> String {
@@ -255,24 +256,39 @@ fn player_rating(p: &Value) -> String {
 
 /// French reason of a Lichess game status.
 pub fn french_status(status: &str, winner: &str) -> String {
-    let loser = match winner {
-        "white" => "des noirs",
-        "black" => "des blancs",
-        _ => "",
+    let by = |white: &'static str, black: &'static str, none: &'static str| match winner {
+        "white" => tr(black),
+        "black" => tr(white),
+        _ => tr(none),
     };
     match status {
-        "mate" => "échec et mat".into(),
-        "resign" => format!("abandon {loser}").trim().to_string(),
-        "stalemate" => "pat".into(),
-        "timeout" => format!("départ {loser}").trim().to_string(),
-        "outoftime" => format!("temps écoulé {loser}").trim().to_string(),
-        "draw" => "nulle".into(),
-        "aborted" => "partie annulée".into(),
-        "noStart" => "partie non commencée".into(),
-        "cheat" => "tricherie détectée".into(),
-        "insufficientMaterialClaim" => "matériel insuffisant".into(),
-        "variantEnd" => "fin de variante".into(),
-        "unknownFinish" => "fin de partie".into(),
+        "mate" => tr("échec et mat").into(),
+        "resign" => by(
+            n_("abandon des blancs"),
+            n_("abandon des noirs"),
+            n_("abandon"),
+        )
+        .into(),
+        "stalemate" => tr("pat").into(),
+        "timeout" => by(
+            n_("départ des blancs"),
+            n_("départ des noirs"),
+            n_("départ"),
+        )
+        .into(),
+        "outoftime" => by(
+            n_("temps écoulé des blancs"),
+            n_("temps écoulé des noirs"),
+            n_("temps écoulé"),
+        )
+        .into(),
+        "draw" => tr("nulle").into(),
+        "aborted" => tr("partie annulée").into(),
+        "noStart" => tr("partie non commencée").into(),
+        "cheat" => tr("tricherie détectée").into(),
+        "insufficientMaterialClaim" => tr("matériel insuffisant").into(),
+        "variantEnd" => tr("fin de variante").into(),
+        "unknownFinish" => tr("fin de partie").into(),
         other => other.to_string(),
     }
 }
@@ -389,13 +405,13 @@ fn error_text(code: u16, body: &str) -> String {
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| body.chars().take(160).collect());
     match code {
-        401 => format!("Jeton refusé ou expiré (401) {msg}")
+        401 => tr!("Jeton refusé ou expiré (401) {msg}", msg)
             .trim()
             .to_string(),
-        403 => format!("Action interdite pour ce compte (403) : {msg}"),
-        404 => format!("Introuvable (404) : {msg}"),
-        429 => "Trop de requêtes : Lichess demande d'attendre une minute (429)".into(),
-        _ => format!("Lichess ({code}) : {msg}"),
+        403 => tr!("Action interdite pour ce compte (403) : {msg}", msg),
+        404 => tr!("Introuvable (404) : {msg}", msg),
+        429 => tr("Trop de requêtes : Lichess demande d'attendre une minute (429)").into(),
+        _ => tr!("Lichess ({code}) : {msg}", code, msg),
     }
 }
 
@@ -460,7 +476,7 @@ impl Http {
             Err(ureq::Error::Status(code, resp)) => {
                 Err(error_text(code, &resp.into_string().unwrap_or_default()))
             }
-            Err(e) => Err(format!("Réseau : {e}")),
+            Err(e) => Err(tr!("Réseau : {e}", e)),
         }
     }
 
@@ -472,7 +488,7 @@ impl Http {
         let text = self
             .send(r, method, form)?
             .into_string()
-            .map_err(|e| format!("Réseau : {e}"))?;
+            .map_err(|e| tr!("Réseau : {e}", e))?;
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
@@ -500,7 +516,7 @@ impl Http {
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            let line = line.map_err(|e| format!("Réseau : {e}"))?;
+            let line = line.map_err(|e| tr!("Réseau : {e}", e))?;
             if line.trim().is_empty() {
                 continue;
             }
@@ -697,16 +713,17 @@ impl Session {
         match token {
             Some(_) => {
                 self.lobby.state = ConnState::LoggingIn;
-                self.lobby.log(format!("Connexion à {base}…"));
+                self.lobby.log(tr!("Connexion à {base}…", base));
                 self.spawn(Req::Account, "GET", "/api/account", vec![]);
             }
             None => {
                 self.lobby.state = ConnState::Online;
-                self.lobby.log(format!(
-                    "{base} sans compte : observation, historiques, fiches"
+                self.lobby.log(tr!(
+                    "{base} sans compte : observation, historiques, fiches",
+                    base
                 ));
                 self.notices.push(Notice::Info(
-                    "Lichess sans compte : vous pouvez observer, voir les historiques et les fiches".into(),
+                    tr("Lichess sans compte : vous pouvez observer, voir les historiques et les fiches").into(),
                 ));
             }
         }
@@ -742,9 +759,9 @@ impl Session {
             ConnState::Online | ConnState::LoggingIn | ConnState::Connecting
         ) {
             self.lobby.state = ConnState::Disconnected;
-            self.lobby.log("Déconnecté de Lichess".into());
+            self.lobby.log(tr("Déconnecté de Lichess").into());
             self.notices
-                .push(Notice::Closed("Déconnecté de Lichess".into()));
+                .push(Notice::Closed(tr("Déconnecté de Lichess").into()));
         }
     }
 
@@ -792,7 +809,7 @@ impl Session {
                     }
                     Err(e) => {
                         fails += 1;
-                        let _ = tx.send((ep, Ev::Log(format!("Flux d'événements : {e}"))));
+                        let _ = tx.send((ep, Ev::Log(tr!("Flux d'événements : {e}", e))));
                         if fails >= 6 {
                             let _ = tx.send((ep, Ev::EventsEnded(e)));
                             return;
@@ -850,10 +867,11 @@ impl Session {
             (true, false) => format!("/api/board/game/stream/{id}"),
             (false, _) => format!("/api/stream/game/{id}"),
         };
-        self.lobby.log(format!(
-            "{} la partie {id}",
-            if play { "Jeu :" } else { "Observation de" }
-        ));
+        self.lobby.log(if play {
+            tr!("Jeu : la partie {id}", id)
+        } else {
+            tr!("Observation de la partie {id}", id)
+        });
         let (http, tx, ep) = (self.http.clone(), self.tx.clone(), self.epoch);
         std::thread::spawn(move || {
             let mut fails = 0u32;
@@ -947,7 +965,9 @@ impl Session {
                 kind: "claim".into(),
                 params: String::new(),
             });
-            self.info("Votre adversaire a quitté la partie : vous pouvez réclamer la victoire");
+            self.info(tr(
+                "Votre adversaire a quitté la partie : vous pouvez réclamer la victoire",
+            ));
         }
         std::mem::take(&mut self.notices)
     }
@@ -969,7 +989,7 @@ impl Session {
                     .as_ref()
                     .is_some_and(|f| f.num == num && !f.ended)
                 {
-                    self.lobby.log(format!("Partie : {e}"));
+                    self.lobby.log(tr!("Partie : {e}", e));
                     if e.contains("(404)") || e.contains("(403)") {
                         self.info(e);
                     }
@@ -1040,11 +1060,11 @@ impl Session {
                         }
                     }
                     Req::Move => {
-                        self.info(format!("Coup refusé : {e}"));
+                        self.info(tr!("Coup refusé : {e}", e));
                         self.reemit_board();
                     }
-                    Req::Action(what) => self.info(format!("{what} : {e}")),
-                    Req::Upgrade => self.info(format!("Passage en compte BOT impossible : {e}")),
+                    Req::Action(what) => self.info(tr!("{what} : {e}", what, e)),
+                    Req::Upgrade => self.info(tr!("Passage en compte BOT impossible : {e}", e)),
                     _ => self.info(e),
                 }
                 return;
@@ -1054,7 +1074,7 @@ impl Session {
             Req::Account => {
                 let me = s(&v["username"]);
                 if me.is_empty() {
-                    self.lobby.state = ConnState::Failed("Compte Lichess illisible".into());
+                    self.lobby.state = ConnState::Failed(tr("Compte Lichess illisible").into());
                     return;
                 }
                 let was_online = self.is_online();
@@ -1064,8 +1084,9 @@ impl Session {
                 self.lobby.me = me.clone();
                 self.lobby.state = ConnState::Online;
                 self.lobby.log(format!(
-                    "Connecté : {me}{}{}",
-                    if self.bot { " (compte BOT)" } else { "" },
+                    "{}{}{}",
+                    tr!("Connecté : {me}", me),
+                    if self.bot { tr(" (compte BOT)") } else { "" },
                     if self.ratings.is_empty() {
                         String::new()
                     } else {
@@ -1152,7 +1173,7 @@ impl Session {
             Req::CurrentGame(who) => {
                 let id = s(&v["id"]);
                 if id.is_empty() {
-                    self.info(format!("{who} ne joue pas en ce moment"));
+                    self.info(tr!("{who} ne joue pas en ce moment", who));
                     return;
                 }
                 let finished = !matches!(
@@ -1160,8 +1181,9 @@ impl Session {
                     "created" | "started" | ""
                 );
                 if finished {
-                    self.info(format!(
-                        "{who} ne joue pas en ce moment (dernière partie terminée)"
+                    self.info(tr!(
+                        "{who} ne joue pas en ce moment (dernière partie terminée)",
+                        who
                     ));
                     return;
                 }
@@ -1173,7 +1195,7 @@ impl Session {
             Req::Console => {
                 let text = match &v {
                     Value::String(t) => t.clone(),
-                    Value::Null => "(réponse vide : OK)".into(),
+                    Value::Null => tr("(réponse vide : OK)").into(),
                     other => serde_json::to_string_pretty(other).unwrap_or_default(),
                 };
                 for l in text.lines().take(400) {
@@ -1197,7 +1219,7 @@ impl Session {
             }
             Req::Move => {}
             Req::Upgrade => {
-                self.info("Compte converti en BOT : MyChess jouera ses parties");
+                self.info(tr("Compte converti en BOT : MyChess jouera ses parties"));
                 self.spawn(Req::Account, "GET", "/api/account", vec![]);
             }
             Req::Action(_) => {}
@@ -1236,7 +1258,7 @@ impl Session {
                 self.mine.retain(|e| e.id != num);
                 self.mine.insert(0, entry);
                 self.list_done();
-                self.lobby.log(format!("← début de partie {id}"));
+                self.lobby.log(tr!("← début de partie {id}", id));
                 let busy = self
                     .follow
                     .as_ref()
@@ -1250,7 +1272,9 @@ impl Session {
                     }
                     self.follow_game(&id, true);
                 } else if busy {
-                    self.info("Une autre de vos parties a commencé : voyez « En cours »");
+                    self.info(tr(
+                        "Une autre de vos parties a commencé : voyez « En cours »",
+                    ));
                 }
             }
             "gameFinish" => {
@@ -1266,7 +1290,7 @@ impl Session {
                 let num = self.num(&id);
                 self.mine.retain(|e| e.id != num);
                 self.list_done();
-                self.lobby.log(format!("← fin de partie {id}"));
+                self.lobby.log(tr!("← fin de partie {id}", id));
             }
             "challenge" => {
                 let c = v["challenge"].clone();
@@ -1282,17 +1306,14 @@ impl Session {
                 self.remove_offer(num);
                 if s(&v["type"]) == "challengeDeclined" && ours {
                     let reason = s(&c["declineReason"]);
-                    self.info(format!(
-                        "{} refuse votre défi{}",
-                        player_name(&c["destUser"]),
-                        if reason.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" : {reason}")
-                        }
-                    ));
+                    let who = player_name(&c["destUser"]);
+                    self.info(if reason.is_empty() {
+                        tr!("{who} refuse votre défi", who)
+                    } else {
+                        tr!("{who} refuse votre défi : {reason}", who, reason)
+                    });
                 } else {
-                    self.lobby.log(format!("← défi {id} retiré"));
+                    self.lobby.log(tr!("← défi {id} retiré", id));
                 }
             }
             other => {
@@ -1383,7 +1404,7 @@ impl Session {
             params: params.clone(),
         });
         if fresh && from_event {
-            self.info(format!("{name} vous défie : {params}"));
+            self.info(tr!("{name} vous défie : {params}", name, params));
         }
     }
 
@@ -1470,7 +1491,7 @@ impl Session {
                 }
                 let m = ChatMsg {
                     kind: if room == "spectator" {
-                        "spectateurs".into()
+                        tr("spectateurs").into()
                     } else {
                         "say".into()
                     },
@@ -1488,8 +1509,9 @@ impl Session {
                     let wait = n(&v["claimWinInSeconds"]).max(0) as u64;
                     f.claim_at = Some(Instant::now() + Duration::from_secs(wait));
                     if wait > 0 {
-                        self.info(format!(
-                            "Votre adversaire a quitté la partie : victoire réclamable dans {wait} s"
+                        self.info(tr!(
+                            "Votre adversaire a quitté la partie : victoire réclamable dans {wait} s",
+                            wait
                         ));
                     }
                 } else {
@@ -1600,8 +1622,11 @@ impl Session {
         let num = f.num;
         self.mine.retain(|e| e.id != num);
         self.clear_game_offers();
-        self.lobby
-            .log(format!("Fin de partie : {} ({})", end.result, end.reason));
+        self.lobby.log(tr!(
+            "Fin de partie : {result} ({reason})",
+            result = end.result,
+            reason = end.reason
+        ));
         self.notices.push(Notice::GameEnd(end));
     }
 
@@ -1743,28 +1768,30 @@ impl Session {
     }
 
     pub fn draw(&mut self) {
-        self.game_post("Nulle", "draw/yes");
+        self.game_post(tr("Nulle"), "draw/yes");
     }
 
     pub fn abort(&mut self) {
-        self.game_post("Annulation", "abort");
+        self.game_post(tr("Annulation"), "abort");
     }
 
     pub fn resign(&mut self) {
-        self.game_post("Abandon", "resign");
+        self.game_post(tr("Abandon"), "resign");
     }
 
     pub fn takeback(&mut self) {
         if self.bot {
-            self.info("Les comptes BOT ne peuvent pas reprendre de coup sur Lichess");
+            self.info(tr(
+                "Les comptes BOT ne peuvent pas reprendre de coup sur Lichess",
+            ));
             return;
         }
-        self.game_post("Reprise", "takeback/yes");
+        self.game_post(tr("Reprise"), "takeback/yes");
     }
 
     pub fn rematch(&mut self) {
         let Some(g) = self.last_game.clone() else {
-            self.info("Aucune partie à rejouer");
+            self.info(tr("Aucune partie à rejouer"));
             return;
         };
         let mut form = vec![
@@ -1795,13 +1822,13 @@ impl Session {
             return;
         };
         if !playable_variant(&variant_key(c)) {
-            self.info("Variante non jouable dans MyChess");
+            self.info(tr("Variante non jouable dans MyChess"));
             return;
         }
         let id = s(&c["id"]);
         self.expecting = true;
         self.post(
-            Req::Action("Acceptation du défi"),
+            Req::Action(tr("Acceptation du défi")),
             &format!("/api/challenge/{id}/accept"),
             vec![],
         );
@@ -1809,11 +1836,11 @@ impl Session {
 
     pub fn accept_offer(&mut self, id: u32) {
         match id {
-            OFFER_DRAW => self.game_post("Nulle", "draw/yes"),
-            OFFER_TAKEBACK => self.game_post("Reprise", "takeback/yes"),
+            OFFER_DRAW => self.game_post(tr("Nulle"), "draw/yes"),
+            OFFER_TAKEBACK => self.game_post(tr("Reprise"), "takeback/yes"),
             OFFER_CLAIM => {
                 self.remove_offer(OFFER_CLAIM);
-                self.game_post("Victoire", "claim-victory");
+                self.game_post(tr("Victoire"), "claim-victory");
             }
             n => self.accept_challenge(n),
         }
@@ -1821,14 +1848,14 @@ impl Session {
 
     pub fn decline_offer(&mut self, id: u32) {
         match id {
-            OFFER_DRAW => self.game_post("Nulle", "draw/no"),
-            OFFER_TAKEBACK => self.game_post("Reprise", "takeback/no"),
+            OFFER_DRAW => self.game_post(tr("Nulle"), "draw/no"),
+            OFFER_TAKEBACK => self.game_post(tr("Reprise"), "takeback/no"),
             OFFER_CLAIM => self.remove_offer(OFFER_CLAIM),
             n => {
                 if let Some(c) = self.challenges.remove(&n) {
                     let id = s(&c["id"]);
                     self.post(
-                        Req::Action("Refus du défi"),
+                        Req::Action(tr("Refus du défi")),
                         &format!("/api/challenge/{id}/decline"),
                         vec![("reason".into(), "generic".into())],
                     );
@@ -1841,14 +1868,14 @@ impl Session {
 
     pub fn withdraw_offer(&mut self, id: u32) {
         match id {
-            OFFER_DRAW => self.game_post("Nulle", "draw/no"),
-            OFFER_TAKEBACK => self.game_post("Reprise", "takeback/no"),
+            OFFER_DRAW => self.game_post(tr("Nulle"), "draw/no"),
+            OFFER_TAKEBACK => self.game_post(tr("Reprise"), "takeback/no"),
             OFFER_SEEK => self.unseek(),
             n => {
                 if let Some(c) = self.challenges.remove(&n) {
                     let id = s(&c["id"]);
                     self.post(
-                        Req::Action("Retrait du défi"),
+                        Req::Action(tr("Retrait du défi")),
                         &format!("/api/challenge/{id}/cancel"),
                         vec![],
                     );
@@ -1868,11 +1895,13 @@ impl Session {
         range: (u32, u32),
     ) {
         if self.bot {
-            self.info("Les comptes BOT ne peuvent pas chercher d'adversaire : défiez un joueur");
+            self.info(tr(
+                "Les comptes BOT ne peuvent pas chercher d'adversaire : défiez un joueur",
+            ));
             return;
         }
         if base_min == 0 && inc == 0 {
-            self.info("Choisissez une cadence (minutes ou incrément)");
+            self.info(tr("Choisissez une cadence (minutes ou incrément)"));
             return;
         }
         self.unseek();
@@ -1902,7 +1931,7 @@ impl Session {
         self.expecting = true;
         let params = format!(
             "{base_min}+{inc} {}",
-            if rated { "classée" } else { "amicale" }
+            if rated { tr("classée") } else { tr("amicale") }
         );
         self.set_offer(Offer {
             id: OFFER_SEEK,
@@ -1985,7 +2014,7 @@ impl Session {
         };
         let ours = self.mine.iter().any(|e| e.id == num);
         if !ours && self.follow.as_ref().is_some_and(|f| f.play && !f.ended) {
-            self.info("Terminez d'abord votre partie en cours");
+            self.info(tr("Terminez d'abord votre partie en cours"));
             return;
         }
         self.follow_game(&id, ours);
@@ -2012,7 +2041,7 @@ impl Session {
     pub fn load_history(&mut self, who: &str) {
         let who = who.trim().to_string();
         if who.is_empty() {
-            self.info("Entrez un pseudo Lichess");
+            self.info(tr("Entrez un pseudo Lichess"));
             return;
         }
         self.lobby.history_loading = true;
@@ -2081,12 +2110,12 @@ impl Session {
         let to = to.trim();
         if to.is_empty() {
             let Some(f) = self.follow.as_ref().filter(|f| f.play) else {
-                self.info("Le chat de partie n'est possible que dans vos parties");
+                self.info(tr("Le chat de partie n'est possible que dans vos parties"));
                 return;
             };
             let path = format!("/api/{}/game/{}/chat", self.api(), f.id);
             self.post(
-                Req::Action("Message"),
+                Req::Action(tr("Message")),
                 &path,
                 vec![
                     ("room".into(), "player".into()),
@@ -2095,11 +2124,11 @@ impl Session {
             );
         } else {
             if self.lobby.guest {
-                self.info("Connectez-vous pour envoyer des messages");
+                self.info(tr("Connectez-vous pour envoyer des messages"));
                 return;
             }
             self.post(
-                Req::Action("Message"),
+                Req::Action(tr("Message")),
                 &format!("/inbox/{}", enc(to)),
                 vec![("text".into(), text.to_string())],
             );
@@ -2175,7 +2204,7 @@ impl Session {
         let stop = Arc::new(AtomicBool::new(false));
         self.oauth_stop = Some(stop.clone());
         self.lobby.state = ConnState::Connecting;
-        self.lobby.log("Connexion par le navigateur…".into());
+        self.lobby.log(tr("Connexion par le navigateur…").into());
         let (tx, ep) = (self.tx.clone(), self.epoch);
         let http = Http::new(base, None);
         std::thread::spawn(move || {
@@ -2217,7 +2246,7 @@ fn oauth_wait(
     let deadline = Instant::now() + Duration::from_secs(600);
     while Instant::now() < deadline {
         if stop.load(Ordering::Relaxed) {
-            return Err("Connexion annulée".into());
+            return Err(tr("Connexion annulée").into());
         }
         let (mut sock, _) = match listener.accept() {
             Ok(c) => c,
@@ -2258,11 +2287,12 @@ fn oauth_wait(
             continue;
         }
         let (ok, msg) = match (params.get("code"), params.get("error")) {
-            (Some(_), _) => (true, "MyChess est connecté à Lichess. Vous pouvez fermer cette page et revenir dans l'application."),
-            _ => (false, "La connexion à Lichess a été refusée. Vous pouvez fermer cette page."),
+            (Some(_), _) => (true, tr("MyChess est connecté à Lichess. Vous pouvez fermer cette page et revenir dans l'application.")),
+            _ => (false, tr("La connexion à Lichess a été refusée. Vous pouvez fermer cette page.")),
         };
+        let lang = crate::i18n::current().code();
         let page = format!(
-            "<!DOCTYPE html><html lang=\"fr\"><head><meta charset=\"utf-8\"><title>MyChess</title></head><body style=\"font-family:sans-serif;background:#2b2420;color:#f3ead8;text-align:center;padding-top:15vh\"><h1>MyChess</h1><p>{msg}</p></body></html>"
+            "<!DOCTYPE html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>MyChess</title></head><body style=\"font-family:sans-serif;background:#2b2420;color:#f3ead8;text-align:center;padding-top:15vh\"><h1>MyChess</h1><p>{msg}</p></body></html>"
         );
         let _ = sock.write_all(
             format!(
@@ -2272,7 +2302,7 @@ fn oauth_wait(
             .as_bytes(),
         );
         if !ok {
-            return Err("Autorisation refusée sur Lichess".into());
+            return Err(tr("Autorisation refusée sur Lichess").into());
         }
         let code = params.get("code").cloned().unwrap_or_default();
         let form = vec![
@@ -2285,12 +2315,12 @@ fn oauth_wait(
         let v = http.json("POST", "/api/token", &form)?;
         let token = s(&v["access_token"]);
         return if token.is_empty() {
-            Err("Lichess n'a pas donné de jeton".into())
+            Err(tr("Lichess n'a pas donné de jeton").into())
         } else {
             Ok(token)
         };
     }
-    Err("Délai dépassé : la connexion par le navigateur n'a pas abouti".into())
+    Err(tr("Délai dépassé : la connexion par le navigateur n'a pas abouti").into())
 }
 
 // ----- converting answers ------------------------------------------------------
@@ -2322,14 +2352,14 @@ fn challenge_params(c: &Value) -> String {
             fmt_minutes(n(&tc["limit"])),
             n(&tc["increment"])
         )),
-        "correspondence" => parts.push(format!("{} j/coup", n(&tc["daysPerTurn"]))),
-        _ => parts.push("sans pendule".into()),
+        "correspondence" => parts.push(tr!("{n} j/coup", n = n(&tc["daysPerTurn"]))),
+        _ => parts.push(tr("sans pendule").into()),
     }
     parts.push(
         if c["rated"].as_bool() == Some(true) {
-            "classée"
+            tr("classée")
         } else {
-            "amicale"
+            tr("amicale")
         }
         .into(),
     );
@@ -2343,8 +2373,8 @@ fn challenge_params(c: &Value) -> String {
         parts.push(s(&c["variant"]["name"]));
     }
     match s(&c["color"]).as_str() {
-        "white" => parts.push("il prend les blancs".into()),
-        "black" => parts.push("il prend les noirs".into()),
+        "white" => parts.push(tr("il prend les blancs").into()),
+        "black" => parts.push(tr("il prend les noirs").into()),
         _ => {}
     }
     parts.join(" · ")
@@ -2386,9 +2416,9 @@ fn playing_entry(num: u32, g: &Value, me: &str) -> GameEntry {
     };
     let white = s(&g["color"]) != "black";
     let speed = s(&g["speed"]);
-    let mut status = format!("vous · {}", speed_label(&speed));
+    let mut status = tr!("vous · {speed}", speed = speed_label(&speed));
     if g["isMyTurn"].as_bool() == Some(true) {
-        status.push_str(" · à vous");
+        status.push_str(tr(" · à vous"));
     }
     let (w, wr, b, br) = if white {
         (me.to_string(), String::new(), opp_name, opp_rating)
@@ -2498,41 +2528,41 @@ fn profile_text(v: &Value) -> String {
         format!("{title} {name}")
     });
     if v["disabled"].as_bool() == Some(true) {
-        l.push("Compte fermé".into());
+        l.push(tr("Compte fermé").into());
     }
     if v["tosViolation"].as_bool() == Some(true) {
-        l.push("Compte signalé pour non-respect des règles".into());
+        l.push(tr("Compte signalé pour non-respect des règles").into());
     }
     if v["online"].as_bool() == Some(true) {
-        l.push("En ligne".into());
+        l.push(tr("En ligne").into());
     } else if let Some(t) = v["seenAt"].as_i64() {
-        l.push(format!("Vu le {}", format_date(t / 1000)));
+        l.push(tr!("Vu le {date}", date = format_date(t / 1000)));
     }
     if v["playing"].is_string() {
-        l.push("Joue en ce moment".into());
+        l.push(tr("Joue en ce moment").into());
     }
     if let Some(t) = v["createdAt"].as_i64() {
-        l.push(format!("Inscrit le {}", format_date(t / 1000)));
+        l.push(tr!("Inscrit le {date}", date = format_date(t / 1000)));
     }
     let c = &v["count"];
     if c.is_object() {
-        l.push(format!(
-            "Parties : {} ({} gains, {} nulles, {} pertes)",
-            n(&c["all"]),
-            n(&c["win"]),
-            n(&c["draw"]),
-            n(&c["loss"])
+        l.push(tr!(
+            "Parties : {all} ({win} gains, {draw} nulles, {loss} pertes)",
+            all = n(&c["all"]),
+            win = n(&c["win"]),
+            draw = n(&c["draw"]),
+            loss = n(&c["loss"])
         ));
     }
     l.push(String::new());
     let names = [
-        ("ultraBullet", "Ultrabullet"),
-        ("bullet", "Bullet"),
-        ("blitz", "Blitz"),
-        ("rapid", "Rapide"),
-        ("classical", "Classique"),
-        ("correspondence", "Correspondance"),
-        ("puzzle", "Problèmes"),
+        ("ultraBullet", tr("Ultrabullet")),
+        ("bullet", tr("Bullet")),
+        ("blitz", tr("Blitz")),
+        ("rapid", tr("Rapide")),
+        ("classical", tr("Classique")),
+        ("correspondence", tr("Correspondance")),
+        ("puzzle", tr("Problèmes")),
     ];
     for (key, label) in names {
         let p = &v["perfs"][key];
@@ -2550,15 +2580,24 @@ fn profile_text(v: &Value) -> String {
             ""
         };
         l.push(if games > 0 {
-            format!("{label} : {}{prov} ({games} parties)", n(&p["rating"]))
+            tr!(
+                "{label} : {rating} ({games} parties)",
+                label,
+                rating = format!("{}{prov}", n(&p["rating"])),
+                games
+            )
         } else {
-            format!("{label} : {}{prov}", n(&p["rating"]))
+            tr!(
+                "{label} : {value}",
+                label,
+                value = format!("{}{prov}", n(&p["rating"]))
+            )
         });
     }
     let prof = &v["profile"];
     for (key, label) in [
-        ("flag", "Pays"),
-        ("location", "Lieu"),
+        ("flag", tr("Pays")),
+        ("location", tr("Lieu")),
         ("fideRating", "Elo FIDE"),
         ("bio", ""),
     ] {
@@ -2568,7 +2607,7 @@ fn profile_text(v: &Value) -> String {
             l.push(if label.is_empty() {
                 t
             } else {
-                format!("{label} : {t}")
+                tr!("{label} : {value}", label, value = t)
             });
         }
     }

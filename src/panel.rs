@@ -41,20 +41,20 @@ impl Tab {
 
     fn label(self) -> &'static str {
         match self {
-            Tab::Game => "Partie",
-            Tab::New => "Nouvelle partie",
-            Tab::Online => "En ligne",
-            Tab::Analysis => "Analyse",
-            Tab::Games => "Historique",
-            Tab::Settings => "Réglages",
+            Tab::Game => tr("Partie"),
+            Tab::New => tr("Nouvelle partie"),
+            Tab::Online => tr("En ligne"),
+            Tab::Analysis => tr("Analyse"),
+            Tab::Games => tr("Historique"),
+            Tab::Settings => tr("Réglages"),
         }
     }
 
     /// Shorter label for narrow toolbars (phones).
     fn short_label(self) -> &'static str {
         match self {
-            Tab::New => "Créer",
-            Tab::Games => "Archives",
+            Tab::New => tr("Créer"),
+            Tab::Games => tr("Archives"),
             t => t.label(),
         }
     }
@@ -157,9 +157,9 @@ impl App {
             }
         }
         let (icon, label) = if self.fullscreen {
-            (Icon::Windowed, "Mode fenêtre")
+            (Icon::Windowed, tr("Mode fenêtre"))
         } else {
-            (Icon::Fullscreen, "Plein écran")
+            (Icon::Fullscreen, tr("Plein écran"))
         };
         let toggle = row(footer + step);
         if sidebar_button(toggle, icon, label, false, u, gfx) {
@@ -191,7 +191,7 @@ impl App {
         );
         rounded_outline(r, u * 0.5, 1.0, BRASS);
         let fs = (u * 0.85).round();
-        let go = "Revenir ›";
+        let go = tr("Revenir ›");
         let gw = text_width(go, &gfx.fonts.bold, fs);
         text(
             go,
@@ -401,20 +401,24 @@ impl App {
             top += line_h;
 
             let mode = match self.mode {
-                Mode::VsComputer if self.autoplay => "Match de moteurs",
-                Mode::VsComputer => "Contre l’ordinateur",
-                Mode::TwoPlayers => "Deux joueurs",
+                Mode::VsComputer if self.autoplay => tr("Match de moteurs"),
+                Mode::VsComputer => tr("Contre l’ordinateur"),
+                Mode::TwoPlayers => tr("Deux joueurs"),
                 Mode::Online => self.online.server.name(),
-                Mode::Saved => "Partie enregistrée",
+                Mode::Saved => tr("Partie enregistrée"),
             };
             let details = if self.mode == Mode::Saved {
                 let moves = self.game.ply_count().div_ceil(2);
-                let unit = if moves > 1 { "coups" } else { "coup" };
-                format!("{mode}  ·  {moves} {unit}")
+                let n = if moves > 1 {
+                    tr!("{n} coups", n = moves)
+                } else {
+                    tr!("{n} coup", n = moves)
+                };
+                format!("{mode}  ·  {n}")
             } else {
                 let cadence = self
                     .tc
-                    .map_or_else(|| "Sans pendule".to_owned(), |tc| tc.label());
+                    .map_or_else(|| tr("Sans pendule").to_owned(), |tc| tc.label());
                 format!("{mode}  ·  {cadence}")
             };
             text(
@@ -430,7 +434,7 @@ impl App {
             let tabs = Rect::new(area.x, top, area.w, u * 2.4);
             rounded_rect(tabs, u * 0.5, INK);
             let half = tabs.w * 0.5;
-            for (k, (label, info)) in [("Coups", false), ("Détails", true)]
+            for (k, (label, info)) in [(tr("Coups"), false), (tr("Détails"), true)]
                 .into_iter()
                 .enumerate()
             {
@@ -501,23 +505,23 @@ impl App {
         for (k, (icon, label, action, enabled)) in [
             (
                 Icon::First,
-                "Début de la partie",
+                tr("Début de la partie"),
                 Action::ViewStart,
                 cur > 0,
             ),
-            (Icon::Prev, "Coup précédent", Action::ViewPrev, cur > 0),
+            (Icon::Prev, tr("Coup précédent"), Action::ViewPrev, cur > 0),
             (
                 if playing { Icon::Pause } else { Icon::Play },
                 if playing {
-                    "Pause"
+                    tr("Pause")
                 } else {
-                    "Rejouer les coups"
+                    tr("Rejouer les coups")
                 },
                 Action::ToggleReplay,
                 self.game.ply_count() > 0,
             ),
-            (Icon::Next, "Coup suivant", Action::ViewNext, !live),
-            (Icon::Last, "Position actuelle", Action::ViewEnd, !live),
+            (Icon::Next, tr("Coup suivant"), Action::ViewNext, !live),
+            (Icon::Last, tr("Position actuelle"), Action::ViewEnd, !live),
         ]
         .into_iter()
         .enumerate()
@@ -543,29 +547,34 @@ impl App {
             if g.playing() {
                 actions.push((
                     Icon::Undo,
-                    "Proposer de reprendre le coup",
+                    tr("Proposer de reprendre le coup"),
                     Action::Online(OA::Takeback),
                     self.game.ply_count() > 0,
                 ));
                 actions.push((
                     Icon::Draw,
-                    "Proposer la nulle",
+                    tr("Proposer la nulle"),
                     Action::Online(OA::Draw),
                     true,
                 ));
                 actions.push((
                     Icon::Abort,
-                    "Proposer d'annuler la partie",
+                    tr("Proposer d'annuler la partie"),
                     Action::Online(OA::Abort),
                     true,
                 ));
-                actions.push((Icon::Resign, "Abandonner", Action::Online(OA::Resign), true));
+                actions.push((
+                    Icon::Resign,
+                    tr("Abandonner"),
+                    Action::Online(OA::Resign),
+                    true,
+                ));
                 actions.push((
                     Icon::Computer,
                     if self.online.engine {
-                        "Reprendre la main (MyChess joue)"
+                        tr("Reprendre la main (MyChess joue)")
                     } else {
-                        "Faire jouer MyChess"
+                        tr("Faire jouer MyChess")
                     },
                     Action::Online(OA::ToggleEngine),
                     true,
@@ -574,9 +583,9 @@ impl App {
                 actions.push((
                     Icon::Abort,
                     if g.examining() {
-                        "Arrêter l'analyse"
+                        tr("Arrêter l'analyse")
                     } else {
-                        "Arrêter d'observer"
+                        tr("Arrêter d'observer")
                     },
                     Action::Online(OA::Unobserve),
                     true,
@@ -591,7 +600,7 @@ impl App {
             if resumable {
                 actions.push((
                     Icon::Play,
-                    "Reprendre la partie",
+                    tr("Reprendre la partie"),
                     Action::ResumeOpened,
                     true,
                 ));
@@ -600,42 +609,47 @@ impl App {
                 if self.autoplay {
                     actions.push((
                         Icon::TakeOver,
-                        "Prendre la main",
+                        tr("Prendre la main"),
                         Action::TakeOver,
                         !self.is_over(),
                     ));
                 } else {
                     actions.push((
                         Icon::Undo,
-                        "Annuler le coup",
+                        tr("Annuler le coup"),
                         Action::Undo,
                         self.game.ply_count() > 0 && self.flagged.is_none(),
                     ));
                 }
-                actions.push((Icon::Resign, "Abandonner", Action::Resign, !self.is_over()));
+                actions.push((
+                    Icon::Resign,
+                    tr("Abandonner"),
+                    Action::Resign,
+                    !self.is_over(),
+                ));
             }
         }
-        actions.push((Icon::Flip, "Tourner l'échiquier", Action::Flip, true));
+        actions.push((Icon::Flip, tr("Tourner l'échiquier"), Action::Flip, true));
         if series::save_dir().is_some() {
             actions.push((
                 Icon::Save,
-                "Sauver en PGN",
+                tr("Sauver en PGN"),
                 Action::SavePgn,
                 self.game.ply_count() > 0,
             ));
         }
         actions.push((
             Icon::Analysis,
-            "Analyser la partie",
+            tr("Analyser la partie"),
             Action::OpenReview,
             self.can_review(),
         ));
         actions.push(if online_game.is_some() {
-            (Icon::Online, "En ligne", Action::Tab(Tab::Online), true)
+            (Icon::Online, tr("En ligne"), Action::Tab(Tab::Online), true)
         } else {
             (
                 Icon::NewGame,
-                "Nouvelle partie",
+                tr("Nouvelle partie"),
                 Action::Tab(Tab::New),
                 true,
             )
@@ -648,16 +662,16 @@ impl App {
         for (k, (icon, label, action, enabled)) in actions.into_iter().enumerate() {
             let b = Rect::new(r.x + k as f32 * (width + gap), r.y, width, r.h);
             let short = match icon {
-                Icon::Play => "Reprendre",
-                Icon::Abort => "Arrêter",
-                Icon::TakeOver => "Jouer",
-                Icon::Undo => "Annuler",
-                Icon::Resign => "Abandon",
-                Icon::Flip => "Tourner",
+                Icon::Play => tr("Reprendre"),
+                Icon::Abort => tr("Arrêter"),
+                Icon::TakeOver => tr("Jouer"),
+                Icon::Undo => tr("Annuler|coup"),
+                Icon::Resign => tr("Abandon"),
+                Icon::Flip => tr("Tourner"),
                 Icon::Save => "PGN",
-                Icon::Analysis => "Analyse",
-                Icon::NewGame => "Créer",
-                Icon::Online => "En ligne",
+                Icon::Analysis => tr("Analyse"),
+                Icon::NewGame => tr("Créer"),
+                Icon::Online => tr("En ligne"),
                 _ => label,
             };
             let caption = (!compact && n <= 6).then_some((short, &gfx.fonts.regular));
@@ -697,7 +711,7 @@ impl App {
         let col_b = area.x + area.w * 0.58;
         let header = if compact { 0.0 } else { u * 1.9 };
         if !compact {
-            for (x, label) in [(col_n, "N°"), (col_w, "Blancs"), (col_b, "Noirs")] {
+            for (x, label) in [(col_n, "N°"), (col_w, tr("Blancs")), (col_b, tr("Noirs"))] {
                 text(
                     label,
                     x,
@@ -797,7 +811,7 @@ impl App {
                     &san[..]
                 };
                 text(
-                    &french_san(rest),
+                    &i18n::san(rest),
                     tx,
                     baseline,
                     gfx.fonts.label(ply == current),
@@ -821,7 +835,7 @@ impl App {
     }
 
     fn draw_empty_moves(&self, r: Rect, u: f32, compact: bool, gfx: &mut Gfx) {
-        let waiting = "Les coups apparaîtront ici.";
+        let waiting = tr("Les coups apparaîtront ici.");
         if compact || r.h < u * 9.0 {
             text_in(waiting, r, &gfx.fonts.regular, u * 0.9, MUTED, true);
             return;
@@ -845,11 +859,11 @@ impl App {
         );
         let (title, hint) = if self.is_human_turn() && !self.is_over() {
             (
-                "Jouez votre premier coup",
-                "Glissez une pièce ou cliquez sur deux cases.",
+                tr("Jouez votre premier coup"),
+                tr("Glissez une pièce ou cliquez sur deux cases."),
             )
         } else {
-            ("Feuille de partie", waiting)
+            (tr("Feuille de partie"), waiting)
         };
         let row = |y: f32| Rect::new(r.x, c.y + u * y, r.w, u * 1.4);
         text_in(title, row(3.1), &gfx.fonts.bold, u * 1.05, IVORY, true);
@@ -874,51 +888,62 @@ impl App {
         let mut lines: Vec<(&str, String)> = Vec::new();
         match self.mode {
             Mode::VsComputer => {
-                lines.push(("Adversaire", self.rival_name()));
+                lines.push((tr("Adversaire"), self.rival_name()));
                 if self.autoplay {
-                    lines.push(("Pour vous", self.engine_label()));
+                    lines.push((tr("Pour vous"), self.engine_label()));
                 }
                 lines.push((
-                    "Vous jouez",
-                    format!("les {}", side_name(self.human).to_lowercase()),
+                    tr("Vous jouez"),
+                    match self.human {
+                        Side::White => tr("les blancs"),
+                        Side::Black => tr("les noirs"),
+                    }
+                    .to_string(),
                 ));
             }
-            Mode::TwoPlayers => lines.push(("Mode", "deux joueurs".to_string())),
+            Mode::TwoPlayers => lines.push((tr("Mode"), tr("deux joueurs").to_string())),
             Mode::Saved => {
                 if let Some(o) = self.opened.as_ref() {
                     if let Some(k) = o.info.kind {
-                        lines.push(("Partie", k.label().to_string()));
+                        lines.push((tr("Partie"), k.label().to_string()));
                     }
-                    lines.push(("Blancs", o.info.white.clone()));
-                    lines.push(("Noirs", o.info.black.clone()));
+                    lines.push((tr("Blancs"), i18n::tr_dyn(&o.info.white).to_string()));
+                    lines.push((tr("Noirs"), i18n::tr_dyn(&o.info.black).to_string()));
                     if !o.info.date.is_empty() {
                         lines.push(("Date", o.info.date.replace('.', "/")));
                     }
                 }
             }
             Mode::Online => {
-                lines.push(("Partie", self.online_title()));
-                lines.push(("Blancs", self.online_player(Side::White).0));
-                lines.push(("Noirs", self.online_player(Side::Black).0));
+                lines.push((tr("Partie"), self.online_title()));
+                lines.push((tr("Blancs"), self.online_player(Side::White).0));
+                lines.push((tr("Noirs"), self.online_player(Side::Black).0));
             }
         }
         lines.push((
-            "Cadence",
-            self.tc.map_or("sans pendule".to_string(), |tc| tc.label()),
+            tr("Cadence"),
+            self.tc
+                .map_or(tr("sans pendule").to_string(), |tc| tc.label()),
         ));
         if self.mode == Mode::VsComputer && self.series.length > 1 {
             lines.push((
-                "Série",
+                tr("Série"),
                 format!(
-                    "partie {}/{} · {}",
-                    self.game_number(),
-                    self.series.length,
+                    "{} · {}",
+                    tr!(
+                        "partie {n}/{total}",
+                        n = self.game_number(),
+                        total = self.series.length
+                    ),
                     self.series.score_label()
                 ),
             ));
         }
-        lines.push(("Coups joués", self.game.ply_count().div_ceil(2).to_string()));
-        lines.push(("Threads moteur", self.threads.to_string()));
+        lines.push((
+            tr("Coups joués"),
+            self.game.ply_count().div_ceil(2).to_string(),
+        ));
+        lines.push((tr("Threads moteur"), self.threads.to_string()));
         let fs = (u * 0.9).round();
         let lh = u * 1.6;
         for (k, v) in lines {
@@ -1022,47 +1047,49 @@ impl App {
     }
 
     fn draw_new_tab(&mut self, area: Rect, u: f32, gfx: &Gfx) -> Option<Action> {
-        let mut y = self.tab_title("Nouvelle partie", area, u, gfx);
+        let mut y = self.tab_title(tr("Nouvelle partie"), area, u, gfx);
         let mut entries: Vec<(Icon, &str, String, Action)> = vec![
             (
                 Icon::Computer,
-                "Contre l'ordinateur",
-                "Choisissez un adversaire et une cadence".to_string(),
+                tr("Contre l'ordinateur"),
+                tr("Choisissez un adversaire et une cadence").to_string(),
                 Action::OpenSetupRival,
             ),
             (
                 Icon::Online,
-                "Jouer en ligne",
-                "Défis et parties sur Lichess ou FICS".to_string(),
+                tr("Jouer en ligne"),
+                tr("Défis et parties sur Lichess ou FICS").to_string(),
                 Action::Tab(Tab::Online),
             ),
             (
                 Icon::Restart,
-                "Rejouer",
+                tr("Rejouer"),
                 match self.mode {
-                    Mode::VsComputer => format!("Contre {}, mêmes réglages", self.rival_name()),
-                    Mode::TwoPlayers => "Une nouvelle partie à deux".to_string(),
-                    Mode::Saved => format!("Contre {}", self.rival_name_setup()),
-                    Mode::Online => "Revanche en ligne contre le même adversaire".to_string(),
+                    Mode::VsComputer => {
+                        tr!("Contre {who}, mêmes réglages", who = self.rival_name())
+                    }
+                    Mode::TwoPlayers => tr("Une nouvelle partie à deux").to_string(),
+                    Mode::Saved => tr!("Contre {who}", who = self.rival_name_setup()),
+                    Mode::Online => tr("Revanche en ligne contre le même adversaire").to_string(),
                 },
                 Action::Rematch,
             ),
             (
                 Icon::Settings,
-                "Configurer une série",
-                "Cadence, couleur et puissance du moteur".to_string(),
+                tr("Configurer une série"),
+                tr("Cadence, couleur et puissance du moteur").to_string(),
                 Action::OpenSetup,
             ),
             (
                 Icon::TwoPlayers,
-                "Deux joueurs",
-                "Sur le même appareil, chacun son tour".to_string(),
+                tr("Deux joueurs"),
+                tr("Sur le même appareil, chacun son tour").to_string(),
                 Action::TwoPlayers,
             ),
             (
                 Icon::Training,
-                "Match de moteurs",
-                "MyChess joue à votre place contre un adversaire".to_string(),
+                tr("Match de moteurs"),
+                tr("MyChess joue à votre place contre un adversaire").to_string(),
                 Action::OpenEngineMatch,
             ),
         ];
@@ -1087,11 +1114,11 @@ impl App {
             if self.can_review() {
                 self.open_review();
             } else {
-                let y = self.tab_title("Analyse de la partie", area, u, gfx);
+                let y = self.tab_title(tr("Analyse de la partie"), area, u, gfx);
                 let msg = if self.game.ply_count() < 2 {
-                    "Jouez quelques coups : l'analyse note chaque coup et donne une note sur 100 à chaque joueur."
+                    tr("Jouez quelques coups : l'analyse note chaque coup et donne une note sur 100 à chaque joueur.")
                 } else {
-                    "L'analyse sera disponible à la fin de la partie (ou en mode deux joueurs). Elle note chaque coup, explique les erreurs et montre le meilleur coup."
+                    tr("L'analyse sera disponible à la fin de la partie (ou en mode deux joueurs). Elle note chaque coup, explique les erreurs et montre le meilleur coup.")
                 };
                 let fs = (u * 0.92).round();
                 let mut ty = y + u * 0.6;
@@ -1103,7 +1130,7 @@ impl App {
                     let r = Rect::new(area.x, ty + u * 0.6, area.w, u * 2.3);
                     if button(
                         r,
-                        "Abandonner et analyser",
+                        tr("Abandonner et analyser"),
                         &gfx.fonts.regular,
                         u * 0.95,
                         false,
@@ -1123,7 +1150,7 @@ impl App {
     }
 
     fn draw_games_tab(&mut self, area: Rect, u: f32, gfx: &Gfx) -> Option<Action> {
-        let mut y = self.tab_title("Historique", area, u, gfx);
+        let mut y = self.tab_title(tr("Historique"), area, u, gfx);
         let fs = (u * 0.9).round();
         let small = (u * 0.75).round().max(pt(9.0));
         let mut out = None;
@@ -1136,12 +1163,12 @@ impl App {
         }
         // The series being played against the computer.
         if self.mode == Mode::VsComputer && self.series.length > 1 {
-            let head = format!(
-                "Série en cours : {} · partie {}/{} · {}",
-                self.rival_name(),
-                self.game_number(),
-                self.series.length,
-                self.series.score_label()
+            let head = tr!(
+                "Série en cours : {who} · partie {n}/{total} · {score}",
+                who = self.rival_name(),
+                n = self.game_number(),
+                total = self.series.length,
+                score = self.series.score_label()
             );
             let hs = fit_size(&head, &gfx.fonts.bold, fs, area.w);
             text(&head, area.x, y, &gfx.fonts.bold, hs, IVORY);
@@ -1150,9 +1177,9 @@ impl App {
 
         // Kind of games shown.
         let filters: [(Option<GameKind>, &str); 5] = [
-            (None, "Toutes"),
-            (Some(GameKind::Computer), "Ordinateur"),
-            (Some(GameKind::TwoPlayers), "2 joueurs"),
+            (None, tr("Toutes")),
+            (Some(GameKind::Computer), tr("Ordinateur")),
+            (Some(GameKind::TwoPlayers), tr("2 joueurs")),
             (Some(GameKind::Fics), "FICS"),
             (Some(GameKind::Lichess), "Lichess"),
         ];
@@ -1193,12 +1220,12 @@ impl App {
         }
         if games.is_empty() {
             let msg = if self.games_filter.is_some() {
-                "Aucune partie de ce type pour l'instant."
+                tr("Aucune partie de ce type pour l'instant.")
             } else {
-                "Aucune partie enregistrée pour l'instant."
+                tr("Aucune partie enregistrée pour l'instant.")
             };
             text(msg, area.x, y + u * 1.0, &gfx.fonts.regular, fs, MUTED);
-            let hint = "Chaque partie jouée est enregistrée ici automatiquement.";
+            let hint = tr("Chaque partie jouée est enregistrée ici automatiquement.");
             let hs = fit_size(hint, &gfx.fonts.regular, small, area.w);
             text(hint, area.x, y + u * 2.2, &gfx.fonts.regular, hs, MUTED);
         }
@@ -1235,19 +1262,19 @@ impl App {
                 _ => None,
             };
             let (res, color) = match (winner, mine) {
-                (None, _) if here || parked => ("En cours".to_string(), BRASS),
-                (None, _) => ("Interrompue".to_string(), MUTED),
-                (Some(None), _) => ("Nulle".to_string(), MUTED),
+                (None, _) if here || parked => (tr("En cours").to_string(), BRASS),
+                (None, _) => (tr("Interrompue").to_string(), MUTED),
+                (Some(None), _) => (tr("Nulle").to_string(), MUTED),
                 (Some(Some(w)), Some(m)) if w == m => {
-                    ("Gain".to_string(), Color::new(0.47, 0.71, 0.24, 1.0))
+                    (tr("Gain").to_string(), Color::new(0.47, 0.71, 0.24, 1.0))
                 }
                 (Some(Some(_)), Some(_)) => {
-                    ("Perte".to_string(), Color::new(0.86, 0.38, 0.38, 1.0))
+                    (tr("Perte").to_string(), Color::new(0.86, 0.38, 0.38, 1.0))
                 }
                 (Some(Some(_)), None) => (g.result.clone(), IVORY),
             };
             let rw = text_width(&res, &gfx.fonts.bold, fs);
-            let names = format!("{} – {}", g.white, g.black);
+            let names = format!("{} – {}", i18n::tr_dyn(&g.white), i18n::tr_dyn(&g.black));
             let names = ellipsize(&names, &gfx.fonts.regular, fs, r.w - rw - u * 2.0);
             text(
                 &names,
@@ -1275,8 +1302,8 @@ impl App {
                 }
             }
             info.push(match g.moves {
-                0 | 1 => format!("{} coup", g.moves),
-                n => format!("{n} coups"),
+                0 | 1 => tr!("{n} coup", n = g.moves),
+                n => tr!("{n} coups", n),
             });
             if let Some((b, inc)) = g.time_control.split_once('+') {
                 if let (Ok(b), Ok(inc)) = (b.parse::<u32>(), inc.parse::<u32>()) {
@@ -1290,14 +1317,14 @@ impl App {
                 }
             }
             if !g.termination.is_empty() {
-                info.push(g.termination.clone());
+                info.push(i18n::tr_dyn(&g.termination).to_string());
             }
             // Analysed game: each player's score out of 100, White's first
             // (as the names).
             let mut sw = 0.0;
             if let Some((w, b)) = g.analysis {
                 let sc = format!("{w} – {b}");
-                let lab = "Précision ";
+                let lab = tr("Précision ");
                 let scw = text_width(&sc, &gfx.fonts.bold, small);
                 let lw = text_width(lab, &gfx.fonts.regular, small);
                 let x = r.x + r.w - scw - u * 0.6;
@@ -1308,7 +1335,7 @@ impl App {
             // Not analysed yet: a button starts the analysis from here.
             let mut analyse_hit = false;
             if let Some(p) = self.bg_progress(&g.path) {
-                let t = format!("Analyse… {} %", (p * 100.0).round() as u32);
+                let t = tr!("Analyse… {n} %", n = (p * 100.0).round() as u32);
                 let tw = text_width(&t, &gfx.fonts.bold, small);
                 text(
                     &t,
@@ -1320,7 +1347,7 @@ impl App {
                 );
                 sw = tw + u * 0.6;
             } else if g.analysis.is_none() && g.moves >= 1 {
-                let label = "Analyser";
+                let label = tr("Analyser");
                 let bw = text_width(label, &gfx.fonts.regular, small) + u * 1.6;
                 let b = Rect::new(r.x + r.w - bw - u * 0.4, r.y + u * 1.55, bw, u * 1.35);
                 analyse_hit = b.contains(mouse);
@@ -1331,7 +1358,7 @@ impl App {
             }
             // Interrupted, and can go on: a button takes it up again.
             if !here && !parked && self.resume_plan(g).is_some() {
-                let label = "Reprendre";
+                let label = tr("Reprendre");
                 let bw = text_width(label, &gfx.fonts.regular, small) + u * 1.6;
                 let b = Rect::new(r.x + r.w - sw - bw - u * 0.4, r.y + u * 1.55, bw, u * 1.35);
                 analyse_hit |= b.contains(mouse);
@@ -1371,17 +1398,17 @@ impl App {
             let bw = (area.w - u * 0.6) / 3.0;
             let prev = Rect::new(area.x, py, bw, u * 1.9);
             let next = Rect::new(area.x + area.w - bw, py, bw, u * 1.9);
-            if first > 0 && chip(prev, "‹ Récentes", &gfx.fonts.regular, cs, false) {
+            if first > 0 && chip(prev, tr("‹ Récentes"), &gfx.fonts.regular, cs, false) {
                 out = Some(Action::GamesScroll(-(rows as i32)));
             }
-            if first < max_first && chip(next, "Anciennes ›", &gfx.fonts.regular, cs, false) {
+            if first < max_first && chip(next, tr("Anciennes ›"), &gfx.fonts.regular, cs, false) {
                 out = Some(Action::GamesScroll(rows as i32));
             }
-            let pos = format!(
-                "{}–{} sur {}",
-                first + 1,
-                (first + rows).min(games.len()),
-                games.len()
+            let pos = tr!(
+                "{from}–{to} sur {total}",
+                from = first + 1,
+                to = (first + rows).min(games.len()),
+                total = games.len()
             );
             text_in(
                 &pos,
@@ -1404,7 +1431,7 @@ impl App {
             let r = Rect::new(area.x, area.y + area.h - u * 2.4, area.w, u * 2.4);
             if button(
                 r,
-                "Sauver la série dans un seul PGN",
+                tr("Sauver la série dans un seul PGN"),
                 &gfx.fonts.regular,
                 u * 0.95,
                 false,
@@ -1416,7 +1443,7 @@ impl App {
     }
 
     fn draw_settings_tab(&mut self, area: Rect, u: f32, gfx: &mut Gfx) -> Option<Action> {
-        let mut y = self.tab_title("Réglages", area, u, gfx);
+        let mut y = self.tab_title(tr("Réglages"), area, u, gfx);
         let mut out = None;
         let mouse = mouse();
         let hs = (u * 0.95).round();
@@ -1437,10 +1464,50 @@ impl App {
                 MUTED,
             );
         };
+        // Language: each one named in its own words; "Language" beside the
+        // heading helps whoever landed in a language they cannot read.
+        let lang = i18n::current();
+        heading(
+            tr("Langue"),
+            if lang == i18n::Lang::En {
+                ""
+            } else {
+                "Language"
+            },
+            y,
+        );
+        y += u * 0.65;
+        let langs = i18n::Lang::ALL;
+        let per_row = if area.w / langs.len() as f32 >= u * 4.6 {
+            langs.len()
+        } else {
+            langs.len().div_ceil(2)
+        };
+        let lw = (area.w - gap * (per_row - 1) as f32) / per_row as f32;
+        for (i, l) in langs.into_iter().enumerate() {
+            let (row, col) = (i / per_row, i % per_row);
+            let r = Rect::new(
+                area.x + col as f32 * (lw + gap),
+                y + row as f32 * (ch + gap),
+                lw,
+                ch,
+            );
+            let font = if l.is_cjk() {
+                &gfx.fonts.native
+            } else {
+                &gfx.fonts.regular
+            };
+            if chip(r, l.native_name(), font, u * 0.86, lang == l) {
+                out = Some(Action::SetLanguage(l));
+            }
+        }
+        let rows = langs.len().div_ceil(per_row) as f32;
+        y += rows * ch + (rows - 1.0) * gap + u * 1.65;
+
         if DESKTOP {
-            heading("Affichage", "F11", y);
+            heading(tr("Affichage"), "F11", y);
             y += u * 0.65;
-            for (i, (label, on)) in [("Fenêtre", false), ("Plein écran", true)]
+            for (i, (label, on)) in [(tr("Fenêtre"), false), (tr("Plein écran"), true)]
                 .into_iter()
                 .enumerate()
             {
@@ -1460,14 +1527,14 @@ impl App {
         // The window size and the resolution used to draw the board are
         // independent. Show the actual current size, including Retina pixels.
         let pixels = format!("{} × {} px", sw().round(), sh().round());
-        heading("Résolution de rendu", &pixels, y);
+        heading(tr("Résolution de rendu"), &pixels, y);
         y += u * 0.65;
         let choices = resolution_choices(screen_dpi_scale(), self.resolution);
         let width = (area.w + gap) / choices.len() as f32 - gap;
         for (k, permille) in choices.into_iter().enumerate() {
             let r = Rect::new(area.x + k as f32 * (width + gap), y, width, ch);
             let label = if permille == 1000 {
-                "Native".to_owned()
+                tr("Native").to_owned()
             } else {
                 format!("{} %", (u32::from(permille) + 5) / 10)
             };
@@ -1488,7 +1555,7 @@ impl App {
         let tile_h = (remaining / 2.0).clamp(u * 3.4, u * 6.5);
 
         // Pieces.
-        text("Pièces", area.x, y, &gfx.fonts.bold, hs, IVORY);
+        text(tr("Pièces"), area.x, y, &gfx.fonts.bold, hs, IVORY);
         y += u * 0.5;
         let n = PieceSet::ALL.len() as f32;
         let tw = (area.w - gap * (n - 1.0)) / n;
@@ -1548,7 +1615,7 @@ impl App {
         y += tile_h + u * 1.65;
 
         // Board.
-        text("Échiquier", area.x, y, &gfx.fonts.bold, hs, IVORY);
+        text(tr("Échiquier"), area.x, y, &gfx.fonts.bold, hs, IVORY);
         y += u * 0.5;
         let n = BoardTheme::ALL.len() as f32;
         let tw = (area.w - gap * (n - 1.0)) / n;
@@ -1618,9 +1685,9 @@ impl App {
         }
         y += tile_h + u * 1.65;
 
-        text("Orientation", area.x, y, &gfx.fonts.bold, hs, IVORY);
+        text(tr("Orientation"), area.x, y, &gfx.fonts.bold, hs, IVORY);
         y += u * 0.5;
-        for (k, (label, flipped)) in [("Blancs en bas", false), ("Noirs en bas", true)]
+        for (k, (label, flipped)) in [(tr("Blancs en bas"), false), (tr("Noirs en bas"), true)]
             .into_iter()
             .enumerate()
         {
@@ -1638,9 +1705,9 @@ impl App {
         y += ch + u * 1.4;
         if DESKTOP && training::dir().is_some() && y + u * 2.3 <= area.y + area.h {
             let label = if self.training.is_running() {
-                "Entraînement NNUE (en cours)"
+                tr("Entraînement NNUE (en cours)")
             } else {
-                "Entraînement NNUE…"
+                tr("Entraînement NNUE…")
             };
             let r = Rect::new(area.x, y, area.w, u * 2.3);
             if nav_label_button(r, Icon::Training, label, u, gfx) {

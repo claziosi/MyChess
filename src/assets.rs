@@ -1,6 +1,7 @@
 //! Embedded assets: fonts and vector piece sets, rasterised on demand with
 //! resvg at the exact pixel size needed, so pieces stay sharp on any screen.
 
+use crate::i18n::{tr, Lang};
 use chess_engine::{Color as Side, PieceKind};
 use macroquad::prelude::*;
 use resvg::{tiny_skia, usvg};
@@ -10,6 +11,11 @@ pub struct Fonts {
     pub title: Font,
     pub regular: Font,
     pub bold: Font,
+    /// For the names of the languages in their own script, whatever the
+    /// language shown (Noto Sans JP also has the characters of "中文").
+    pub native: Font,
+    /// The language these fonts were loaded for.
+    pub lang: Lang,
 }
 
 impl Fonts {
@@ -22,16 +28,34 @@ impl Fonts {
         }
     }
 
-    pub fn load() -> Fonts {
+    /// Cinzel and Lato for the languages written in Latin letters; Noto Sans
+    /// SC or JP (reduced to the characters MyChess uses, see
+    /// tools/cjk_fonts.py) for Chinese and Japanese, which they lack.
+    pub fn load(lang: Lang) -> Fonts {
         let load = |bytes: &[u8]| {
             let mut f = load_ttf_font_from_bytes(bytes).expect("embedded font is valid");
             f.set_filter(FilterMode::Linear);
             f
         };
+        const JP_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansJP-Regular.otf");
+        const JP_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSansJP-Bold.otf");
+        const SC_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-Regular.otf");
+        const SC_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-Bold.otf");
+        let (title, regular, bold): (&[u8], &[u8], &[u8]) = match lang {
+            Lang::Zh => (SC_BOLD, SC_REGULAR, SC_BOLD),
+            Lang::Ja => (JP_BOLD, JP_REGULAR, JP_BOLD),
+            _ => (
+                include_bytes!("../assets/fonts/Cinzel.ttf"),
+                include_bytes!("../assets/fonts/Lato-Regular.ttf"),
+                include_bytes!("../assets/fonts/Lato-Bold.ttf"),
+            ),
+        };
         Fonts {
-            title: load(include_bytes!("../assets/fonts/Cinzel.ttf")),
-            regular: load(include_bytes!("../assets/fonts/Lato-Regular.ttf")),
-            bold: load(include_bytes!("../assets/fonts/Lato-Bold.ttf")),
+            title: load(title),
+            regular: load(regular),
+            bold: load(bold),
+            native: load(JP_REGULAR),
+            lang,
         }
     }
 }
@@ -57,8 +81,8 @@ impl PieceSet {
 
     pub fn label(self) -> &'static str {
         match self {
-            PieceSet::Classic => "Classiques",
-            PieceSet::Modern => "Modernes",
+            PieceSet::Classic => tr("Classiques"),
+            PieceSet::Modern => tr("Modernes"),
             PieceSet::Staunton => "Staunton",
         }
     }

@@ -17,9 +17,9 @@ fn act(a: OA) -> Option<Action> {
 /// Name of a kind of game, in the words of the server.
 fn kind_label(k: GameType, lichess: bool) -> &'static str {
     match (k, lichess) {
-        (GameType::Lightning, true) => "bullet",
-        (GameType::Standard, true) => "rapide",
-        (GameType::Untimed, true) => "correspondance",
+        (GameType::Lightning, true) => tr("bullet"),
+        (GameType::Standard, true) => tr("rapide"),
+        (GameType::Untimed, true) => tr("correspondance"),
         _ => k.label(),
     }
 }
@@ -128,7 +128,7 @@ impl App {
         let fs = (u * 0.9).round();
         let small = (u * 0.78).round();
         text(
-            "Comptes mémorisés : un clic pour se connecter",
+            tr("Comptes mémorisés : un clic pour se connecter"),
             at.x,
             at.y + small,
             &gfx.fonts.regular,
@@ -167,35 +167,35 @@ impl App {
     pub fn draw_online_tab(&mut self, area: Rect, u: f32, gfx: &Gfx) -> Option<Action> {
         let state = self.online.lobby().state.clone();
         // Title and connection status.
-        let y = self.tab_title("En ligne", area, u, gfx);
+        let y = self.tab_title(tr("En ligne"), area, u, gfx);
         let fs = (u * 0.85).round();
         let (status, color) = match &state {
             ConnState::Online => {
                 let o = &self.online;
                 let me = if o.lobby().me.is_empty() {
-                    "sans compte".to_string()
+                    tr("sans compte").to_string()
                 } else {
                     o.lobby().me.clone()
                 };
                 let bot = if o.is_lichess() && o.lichess.bot {
-                    " (BOT)"
+                    tr(" (BOT)")
                 } else {
                     ""
                 };
                 (format!("● {} · {me}{bot}", o.server.name()), GREEN)
             }
-            ConnState::Connecting => ("Connexion…".to_string(), BRASS),
-            ConnState::LoggingIn => ("Identification…".to_string(), BRASS),
-            ConnState::Failed(_) => ("Échec".to_string(), RED),
-            ConnState::Disconnected => ("Hors ligne".to_string(), MUTED),
+            ConnState::Connecting => (tr("Connexion…").to_string(), BRASS),
+            ConnState::LoggingIn => (tr("Identification…").to_string(), BRASS),
+            ConnState::Failed(_) => (tr("Échec").to_string(), RED),
+            ConnState::Disconnected => (tr("Hors ligne").to_string(), MUTED),
         };
         let mut out = None;
         let sw_ = text_width(&status, &gfx.fonts.bold, fs);
         let mut sx = area.x + area.w - sw_;
         if state == ConnState::Online {
-            let bw = text_width("Déconnexion", &gfx.fonts.regular, fs) + u * 1.2;
+            let bw = text_width(tr("Déconnexion"), &gfx.fonts.regular, fs) + u * 1.2;
             let b = Rect::new(area.x + area.w - bw, area.y + u * 0.2, bw, u * 1.6);
-            if button(b, "Déconnexion", &gfx.fonts.regular, fs, false) {
+            if button(b, tr("Déconnexion"), &gfx.fonts.regular, fs, false) {
                 out = act(OA::Disconnect);
             }
             sx = b.x - sw_ - u * 0.5;
@@ -266,9 +266,9 @@ impl App {
                 if button(
                     Rect::new(area.x, y, half, bh),
                     if adding {
-                        "Masquer"
+                        tr("Masquer")
                     } else {
-                        "Ajouter un compte"
+                        tr("Ajouter un compte")
                     },
                     &gfx.fonts.regular,
                     small,
@@ -279,9 +279,9 @@ impl App {
                 if button(
                     Rect::new(area.x + half + u * 0.5, y, half, bh),
                     if li {
-                        "Sans compte"
+                        tr("Sans compte")
                     } else {
-                        "Jouer en invité"
+                        tr("Jouer en invité")
                     },
                     &gfx.fonts.regular,
                     small,
@@ -313,18 +313,25 @@ impl App {
             y += u * 0.3;
         }
         let fh = u * 2.2;
-        text("Pseudo", area.x, y + fs, &gfx.fonts.regular, small, MUTED);
+        text(
+            tr("Pseudo"),
+            area.x,
+            y + fs,
+            &gfx.fonts.regular,
+            small,
+            MUTED,
+        );
         y += u * 1.3;
         let o = &mut self.online;
         o.user.draw(
             Rect::new(area.x, y, area.w, fh),
-            "votre pseudo FICS",
+            tr("votre pseudo FICS"),
             &gfx.fonts.regular,
             fs,
         );
         y += fh + u * 0.6;
         text(
-            "Mot de passe",
+            tr("Mot de passe"),
             area.x,
             y + fs,
             &gfx.fonts.regular,
@@ -334,7 +341,7 @@ impl App {
         y += u * 1.3;
         let enter = o.password.draw(
             Rect::new(area.x, y, area.w, fh),
-            "laisser vide pour un pseudo non enregistré",
+            tr("laisser vide pour un pseudo non enregistré"),
             &gfx.fonts.regular,
             fs,
         );
@@ -344,7 +351,10 @@ impl App {
         y += fh + u * 0.7;
         // Options.
         let mut flow = Flow::new(area.x, y, area.w, u * 1.9, u * 0.4);
-        let remember = format!("Mémoriser ({})", credentials::PASSWORD_STORE);
+        let remember = tr!(
+            "Mémoriser ({store})",
+            store = tr(credentials::PASSWORD_STORE)
+        );
         let rw = text_width(&remember, &gfx.fonts.regular, small) + u * 1.6;
         if chip(
             flow.next(rw),
@@ -371,7 +381,7 @@ impl App {
         if busy {
             if button(
                 Rect::new(area.x, y, area.w, bh),
-                "Annuler",
+                tr("Annuler"),
                 &gfx.fonts.regular,
                 fs,
                 false,
@@ -381,7 +391,7 @@ impl App {
         } else {
             if button(
                 Rect::new(area.x, y, half, bh),
-                "Se connecter",
+                tr("Se connecter"),
                 &gfx.fonts.bold,
                 fs,
                 true,
@@ -390,7 +400,7 @@ impl App {
             }
             if button(
                 Rect::new(area.x + half + u * 0.5, y, half, bh),
-                "Jouer en invité",
+                tr("Jouer en invité"),
                 &gfx.fonts.regular,
                 fs,
                 false,
@@ -400,9 +410,9 @@ impl App {
         }
         y += bh + u * 0.9;
         let notes = [
-            "Serveur freechess.org, port 5000. Compte gratuit sur www.freechess.org (« Register »). En invité, les parties ne sont pas classées.",
-            "Timeseal : la pendule ne vous compte pas le temps de transit sur le réseau (recommandé).",
-            "Le mot de passe n'est enregistré que si « Mémoriser » est coché, dans le stockage sécurisé du système, jamais dans un fichier du projet.",
+            tr("Serveur freechess.org, port 5000. Compte gratuit sur www.freechess.org (« Register »). En invité, les parties ne sont pas classées."),
+            tr("Timeseal : la pendule ne vous compte pas le temps de transit sur le réseau (recommandé)."),
+            tr("Le mot de passe n'est enregistré que si « Mémoriser » est coché, dans le stockage sécurisé du système, jamais dans un fichier du projet."),
         ];
         for n in notes {
             for l in wrap(n, &gfx.fonts.regular, small, area.w) {
@@ -440,9 +450,9 @@ impl App {
         let fh = u * 2.2;
         if busy {
             let msg = if *state == ConnState::Connecting {
-                "Autorisez MyChess dans la page Lichess ouverte dans votre navigateur…"
+                tr("Autorisez MyChess dans la page Lichess ouverte dans votre navigateur…")
             } else {
-                "Connexion à Lichess…"
+                tr("Connexion à Lichess…")
             };
             for l in wrap(msg, &gfx.fonts.regular, fs, area.w) {
                 text(&l, area.x, y + fs, &gfx.fonts.regular, fs, BRASS);
@@ -451,7 +461,7 @@ impl App {
             y += u * 0.5;
             if button(
                 Rect::new(area.x, y, area.w, bh),
-                "Annuler",
+                tr("Annuler"),
                 &gfx.fonts.regular,
                 fs,
                 false,
@@ -464,7 +474,7 @@ impl App {
         if lichess::OAUTH_AVAILABLE {
             if button(
                 Rect::new(area.x, y, area.w, bh),
-                "Connexion par le navigateur (lichess.org)",
+                tr("Connexion par le navigateur (lichess.org)"),
                 &gfx.fonts.bold,
                 fs,
                 true,
@@ -473,7 +483,7 @@ impl App {
             }
             y += bh + u * 0.8;
             text(
-                "ou avec un jeton d'accès personnel",
+                tr("ou avec un jeton d'accès personnel"),
                 area.x,
                 y + small,
                 &gfx.fonts.regular,
@@ -482,7 +492,7 @@ impl App {
             );
         } else {
             text(
-                "Jeton d'accès personnel Lichess",
+                tr("Jeton d'accès personnel Lichess"),
                 area.x,
                 y + small,
                 &gfx.fonts.regular,
@@ -493,7 +503,7 @@ impl App {
         y += u * 1.3;
         let enter = o.token.draw(
             Rect::new(area.x, y, area.w, fh),
-            "lip_… (collez votre jeton)",
+            tr("lip_… (collez votre jeton)"),
             &gfx.fonts.regular,
             fs,
         );
@@ -502,7 +512,10 @@ impl App {
         }
         y += fh + u * 0.6;
         let mut flow = Flow::new(area.x, y, area.w, u * 1.9, u * 0.4);
-        let remember = format!("Mémoriser le jeton ({})", credentials::PASSWORD_STORE);
+        let remember = tr!(
+            "Mémoriser le jeton ({store})",
+            store = tr(credentials::PASSWORD_STORE)
+        );
         let rw = text_width(&remember, &gfx.fonts.regular, small) + u * 1.6;
         if chip(
             flow.next(rw),
@@ -517,7 +530,7 @@ impl App {
         let third = (area.w - u * 1.0) / 3.0;
         if button(
             Rect::new(area.x, y, third, bh),
-            "Avec le jeton",
+            tr("Avec le jeton"),
             &gfx.fonts.bold,
             small,
             !lichess::OAUTH_AVAILABLE,
@@ -526,7 +539,7 @@ impl App {
         }
         if button(
             Rect::new(area.x + third + u * 0.5, y, third, bh),
-            "Créer un jeton",
+            tr("Créer un jeton"),
             &gfx.fonts.regular,
             small,
             false,
@@ -535,7 +548,7 @@ impl App {
         }
         if button(
             Rect::new(area.x + 2.0 * (third + u * 0.5), y, third, bh),
-            "Sans compte",
+            tr("Sans compte"),
             &gfx.fonts.regular,
             small,
             false,
@@ -544,9 +557,9 @@ impl App {
         }
         y += bh + u * 0.9;
         let notes = [
-            "Compte gratuit sur lichess.org. MyChess ne voit jamais votre mot de passe : il reçoit un jeton limité au jeu, aux défis et aux messages, que vous pouvez révoquer à tout moment dans les réglages Lichess.",
-            "Vous jouez vous-même avec un compte normal (Board API). Pour que MyChess joue à votre place, il faut un compte BOT dédié (Bot API) : règle de Lichess.",
-            "Sans compte : observer des parties (Lichess TV), consulter historiques et fiches.",
+            tr("Compte gratuit sur lichess.org. MyChess ne voit jamais votre mot de passe : il reçoit un jeton limité au jeu, aux défis et aux messages, que vous pouvez révoquer à tout moment dans les réglages Lichess."),
+            tr("Vous jouez vous-même avec un compte normal (Board API). Pour que MyChess joue à votre place, il faut un compte BOT dédié (Bot API) : règle de Lichess."),
+            tr("Sans compte : observer des parties (Lichess TV), consulter historiques et fiches."),
         ];
         for n in notes {
             for l in wrap(n, &gfx.fonts.regular, small, area.w) {
@@ -569,11 +582,11 @@ impl App {
         for v in OnlineView::ALL {
             let label = match v {
                 OnlineView::Seeks if self.online.is_lichess() => {
-                    format!("Défis ({})", self.online.filtered_seeks().len())
+                    tr!("Défis ({n})", n = self.online.filtered_seeks().len())
                 }
-                OnlineView::Seeks => format!("Offres ({})", self.online.filtered_seeks().len()),
+                OnlineView::Seeks => tr!("Offres ({n})", n = self.online.filtered_seeks().len()),
                 OnlineView::Chat if self.online.lobby().unread_chat > 0 => {
-                    format!("Chat ({})", self.online.lobby().unread_chat)
+                    tr!("Chat ({n})", n = self.online.lobby().unread_chat)
                 }
                 _ => v.label().to_string(),
             };
@@ -592,7 +605,7 @@ impl App {
         // Back to the game when one is going on.
         if self.mode == Mode::Online && self.online.game.as_ref().is_some_and(|g| g.live()) {
             let r = Rect::new(area.x, y, area.w, u * 2.0);
-            let label = format!("Retour à la partie · {}", self.online_title());
+            let label = tr!("Retour à la partie · {game}", game = self.online_title());
             if button(r, &label, &gfx.fonts.bold, small, true) {
                 out = act(OA::ShowGame);
             }
@@ -648,15 +661,15 @@ impl App {
             let mut bx = r.x + r.w - u * 0.3 - bw;
             let br = |x: f32| Rect::new(x, r.y + u * 0.3, bw, h - u * 0.6);
             if o.from_me {
-                if button(br(bx), "Retirer", &gfx.fonts.regular, small, false) {
+                if button(br(bx), tr("Retirer"), &gfx.fonts.regular, small, false) {
                     out = act(OA::WithdrawOffer(o.id));
                 }
             } else {
-                if button(br(bx), "Refuser", &gfx.fonts.regular, small, false) {
+                if button(br(bx), tr("Refuser"), &gfx.fonts.regular, small, false) {
                     out = act(OA::DeclineOffer(o.id));
                 }
                 bx -= bw + u * 0.3;
-                if button(br(bx), "Accepter", &gfx.fonts.bold, small, true) {
+                if button(br(bx), tr("Accepter"), &gfx.fonts.bold, small, true) {
                     out = act(OA::AcceptOffer(o.id));
                 }
             }
@@ -673,10 +686,16 @@ impl App {
         // Filters.
         let mut flow = Flow::new(area.x, area.y, area.w, u * 1.7, u * 0.3);
         for (label, sp) in [
-            ("Toutes", Speed::All),
-            (if li { "Bullet" } else { "Éclair" }, Speed::Lightning),
-            ("Blitz", Speed::Blitz),
-            (if li { "Rapides" } else { "Lentes" }, Speed::Standard),
+            (tr("Toutes"), Speed::All),
+            (
+                if li { tr("Bullet") } else { tr("Éclair") },
+                Speed::Lightning,
+            ),
+            (tr("Blitz"), Speed::Blitz),
+            (
+                if li { tr("Rapides") } else { tr("Lentes") },
+                Speed::Standard,
+            ),
         ] {
             let w = text_width(label, &gfx.fonts.regular, small) + u * 1.2;
             if chip(
@@ -689,7 +708,7 @@ impl App {
                 o.speed = sp;
             }
         }
-        for (label, r) in [("Classées", Some(true)), ("Amicales", Some(false))] {
+        for (label, r) in [(tr("Classées"), Some(true)), (tr("Amicales"), Some(false))] {
             let w = text_width(label, &gfx.fonts.regular, small) + u * 1.2;
             if chip(
                 flow.next(w),
@@ -702,15 +721,19 @@ impl App {
             }
         }
         for (label, on) in [
-            ("Échecs classiques seuls", o.standard_only),
+            (tr("Échecs classiques seuls"), o.standard_only),
             (
-                if li { "Sans BOT" } else { "Sans ordinateurs" },
+                if li {
+                    tr("Sans BOT")
+                } else {
+                    tr("Sans ordinateurs")
+                },
                 o.hide_computers,
             ),
         ] {
             let w = text_width(label, &gfx.fonts.regular, small) + u * 1.2;
             if chip(flow.next(w), label, &gfx.fonts.regular, small, on) {
-                if label.starts_with("Échecs") {
+                if label.starts_with(tr("Échecs")) {
                     o.standard_only = !o.standard_only;
                 } else {
                     o.hide_computers = !o.hide_computers;
@@ -722,7 +745,7 @@ impl App {
         let sh_ = u * 1.7;
         o.min_rating = stepper(
             Rect::new(area.x, y, half, sh_),
-            "Elo min",
+            tr("Elo min"),
             o.min_rating,
             100,
             (0, o.max_rating),
@@ -732,7 +755,7 @@ impl App {
         );
         o.max_rating = stepper(
             Rect::new(area.x + half + u * 0.6, y, half, sh_),
-            "max",
+            tr("max"),
             o.max_rating,
             100,
             (o.min_rating, 3500),
@@ -751,13 +774,13 @@ impl App {
         let bottom = area.y + area.h - u * 0.2;
         if seeks.is_empty() {
             let msg = if li && o.lichess.guest {
-                "Connectez-vous avec un compte Lichess pour recevoir des défis et jouer."
+                tr("Connectez-vous avec un compte Lichess pour recevoir des défis et jouer.")
             } else if li && o.lichess.seeks.is_empty() {
-                "Aucun défi reçu. Lichess ne publie pas la liste de ses offres : cherchez un adversaire, défiez un joueur ou l'IA dans « Créer »."
+                tr("Aucun défi reçu. Lichess ne publie pas la liste de ses offres : cherchez un adversaire, défiez un joueur ou l'IA dans « Créer ».")
             } else if o.lobby().seeks.is_empty() {
-                "Aucune offre pour l'instant. Créez la vôtre dans « Créer »."
+                tr("Aucune offre pour l'instant. Créez la vôtre dans « Créer ».")
             } else {
-                "Aucune offre ne correspond aux filtres."
+                tr("Aucune offre ne correspond aux filtres.")
             };
             for l in wrap(msg, &gfx.fonts.regular, small, area.w) {
                 text(
@@ -805,13 +828,17 @@ impl App {
                 s.kind.label().to_string()
             };
             let color = match s.color {
-                'W' => " · blancs",
-                'B' => " · noirs",
+                'W' => tr(" · blancs"),
+                'B' => tr(" · noirs"),
                 _ => "",
             };
             let right = format!(
                 "{tc} · {} {kind}{color}",
-                if s.rated { "classée" } else { "amicale" }
+                if s.rated {
+                    tr("classée")
+                } else {
+                    tr("amicale")
+                }
             );
             let rw = text_width(&right, &gfx.fonts.regular, small);
             let rating = rating_label(s.rating, s.rating_note);
@@ -854,7 +881,7 @@ impl App {
         let li = o.is_lichess();
         let mut y = area.y;
         if li && o.lichess.guest {
-            let msg = "Connectez-vous avec un compte Lichess (jeton ou navigateur) pour chercher un adversaire, défier un joueur ou l'IA.";
+            let msg = tr("Connectez-vous avec un compte Lichess (jeton ou navigateur) pour chercher un adversaire, défier un joueur ou l'IA.");
             for l in wrap(msg, &gfx.fonts.regular, small, area.w) {
                 text(
                     &l,
@@ -868,7 +895,14 @@ impl App {
             }
             return out;
         }
-        text("Cadence", area.x, y + small, &gfx.fonts.bold, small, IVORY);
+        text(
+            tr("Cadence"),
+            area.x,
+            y + small,
+            &gfx.fonts.bold,
+            small,
+            IVORY,
+        );
         y += u * 1.2;
         let mut flow = Flow::new(area.x, y, area.w, u * 1.7, u * 0.3);
         for (b, i) in [
@@ -899,7 +933,7 @@ impl App {
         let sh_ = u * 1.7;
         o.seek_base = stepper(
             Rect::new(area.x, y, half, sh_),
-            "Minutes",
+            tr("Minutes"),
             o.seek_base,
             1,
             (0, 120),
@@ -909,7 +943,7 @@ impl App {
         );
         o.seek_inc = stepper(
             Rect::new(area.x + half + u * 0.6, y, half, sh_),
-            "Incrément",
+            tr("Incrément"),
             o.seek_inc,
             1,
             (0, 60),
@@ -920,7 +954,7 @@ impl App {
         y += sh_ + u * 0.5;
         let mut flow = Flow::new(area.x, y, area.w, u * 1.7, u * 0.3);
         let guest = o.lobby().guest;
-        for (label, rated) in [("Amicale", false), ("Classée", true)] {
+        for (label, rated) in [(tr("Amicale"), false), (tr("Classée"), true)] {
             let w = text_width(label, &gfx.fonts.regular, small) + u * 1.2;
             if chip(
                 flow.next(w),
@@ -937,9 +971,9 @@ impl App {
             o.seek_rated = false;
         }
         for (label, c) in [
-            ("Couleur au hasard", None),
-            ("Blancs", Some(Side::White)),
-            ("Noirs", Some(Side::Black)),
+            (tr("Couleur au hasard"), None),
+            (tr("Blancs"), Some(Side::White)),
+            (tr("Noirs"), Some(Side::Black)),
         ] {
             let w = text_width(label, &gfx.fonts.regular, small) + u * 1.2;
             if chip(
@@ -955,7 +989,7 @@ impl App {
         y = flow.bottom() + u * 0.4;
         o.seek_min = stepper(
             Rect::new(area.x, y, half, sh_),
-            "Adv. Elo min",
+            tr("Adv. Elo min"),
             o.seek_min,
             100,
             (0, o.seek_max.min(9999)),
@@ -970,7 +1004,7 @@ impl App {
         };
         let m = stepper(
             Rect::new(area.x + half + u * 0.6, y, half, sh_),
-            "max",
+            tr("max"),
             o.seek_max.min(3500),
             100,
             (o.seek_min, 3500),
@@ -988,11 +1022,11 @@ impl App {
             if button(
                 Rect::new(area.x, y, wide, bh),
                 if !li {
-                    "Publier l'offre"
+                    tr("Publier l'offre")
                 } else if seeking {
-                    "Recherche en cours…"
+                    tr("Recherche en cours…")
                 } else {
-                    "Chercher un adversaire"
+                    tr("Chercher un adversaire")
                 },
                 &gfx.fonts.bold,
                 small,
@@ -1003,9 +1037,9 @@ impl App {
             if button(
                 Rect::new(area.x + wide + u * 0.5, y, area.w - wide - u * 0.5, bh),
                 if li {
-                    "Annuler la recherche"
+                    tr("Annuler la recherche")
                 } else {
-                    "Retirer mes offres"
+                    tr("Retirer mes offres")
                 },
                 &gfx.fonts.regular,
                 small,
@@ -1017,7 +1051,7 @@ impl App {
         }
         // Challenge a player.
         text(
-            "Défier un joueur (mêmes réglages)",
+            tr("Défier un joueur (mêmes réglages)"),
             area.x,
             y + small,
             &gfx.fonts.bold,
@@ -1028,13 +1062,13 @@ impl App {
         let bw = u * 5.0;
         let enter = o.challenge.draw(
             Rect::new(area.x, y, area.w - bw - u * 0.4, bh),
-            "pseudo",
+            tr("pseudo"),
             &gfx.fonts.regular,
             small,
         );
         if button(
             Rect::new(area.x + area.w - bw, y, bw, bh),
-            "Défier",
+            tr("Défier"),
             &gfx.fonts.regular,
             small,
             false,
@@ -1047,7 +1081,7 @@ impl App {
             // Lichess's own AI.
             o.ai_level = stepper(
                 Rect::new(area.x, y, area.w * 0.55, bh * 0.8),
-                "IA Lichess niveau",
+                tr("IA Lichess niveau"),
                 o.ai_level,
                 1,
                 (1, 8),
@@ -1058,7 +1092,7 @@ impl App {
             let bx = area.x + area.w * 0.55 + u * 0.5;
             if button(
                 Rect::new(bx, y, area.x + area.w - bx, bh * 0.8),
-                "Défier l'IA",
+                tr("Défier l'IA"),
                 &gfx.fonts.regular,
                 small,
                 false,
@@ -1068,7 +1102,7 @@ impl App {
             y += bh * 0.8 + u * 0.7;
         }
         // MyChess plays the account.
-        let label = "MyChess joue pour moi";
+        let label = tr("MyChess joue pour moi");
         let w = text_width(label, &gfx.fonts.regular, small) + u * 1.4;
         if chip(
             Rect::new(area.x, y, w, u * 1.8),
@@ -1083,7 +1117,7 @@ impl App {
             let label = if o.bot_confirm.is_some_and(|t| get_time() - t < 6.0) {
                 "Confirmer : BOT"
             } else {
-                "Passer en BOT…"
+                tr("Passer en BOT…")
             };
             let bw = text_width(label, &gfx.fonts.regular, small) + u * 1.6;
             let mut bx = area.x + w + u * 0.5;
@@ -1103,11 +1137,11 @@ impl App {
         }
         y += u * 2.2;
         let note = if bot {
-            "Compte BOT : MyChess joue vos parties (Bot API). Un BOT ne cherche pas d'adversaire : il défie des joueurs ou accepte leurs défis. Pas de reprise de coup."
+            tr("Compte BOT : MyChess joue vos parties (Bot API). Un BOT ne cherche pas d'adversaire : il défie des joueurs ou accepte leurs défis. Pas de reprise de coup.")
         } else if li {
-            "Règle Lichess : un programme ne joue que sur un compte BOT. « Passer ce compte en BOT » est irréversible et réservé à un compte qui n'a jamais joué : créez un compte dédié. Sur votre compte, jouez vous-même."
+            tr("Règle Lichess : un programme ne joue que sur un compte BOT. « Passer ce compte en BOT » est irréversible et réservé à un compte qui n'a jamais joué : créez un compte dédié. Sur votre compte, jouez vous-même.")
         } else {
-            "Règle FICS : un programme ne doit jouer que sur un compte « ordinateur » (titre C), demandé aux administrateurs (help computers). Sur un compte normal, jouez vous-même."
+            tr("Règle FICS : un programme ne doit jouer que sur un compte « ordinateur » (titre C), demandé aux administrateurs (help computers). Sur un compte normal, jouez vous-même.")
         };
         for l in wrap(note, &gfx.fonts.regular, small * 0.92, area.w) {
             if y + small * 1.3 > area.y + area.h {
@@ -1137,9 +1171,9 @@ impl App {
         if button(
             Rect::new(area.x + area.w - bw, y, bw, bh),
             if o.lobby().games_loading {
-                "Chargement…"
+                tr("Chargement…")
             } else {
-                "Actualiser"
+                tr("Actualiser")
             },
             &gfx.fonts.regular,
             small,
@@ -1150,13 +1184,13 @@ impl App {
         let ow = u * 4.6;
         let enter = o.who.draw(
             Rect::new(area.x, y, area.w - bw - ow - u * 0.8, bh),
-            "observer un joueur",
+            tr("observer un joueur"),
             &gfx.fonts.regular,
             small,
         );
         if button(
             Rect::new(area.x + area.w - bw - ow - u * 0.4, y, ow, bh),
-            "Observer",
+            tr("Observer"),
             &gfx.fonts.regular,
             small,
             false,
@@ -1177,9 +1211,9 @@ impl App {
         if games.is_empty() {
             text(
                 if o.lobby().games_loading {
-                    "Chargement de la liste…"
+                    tr("Chargement de la liste…")
                 } else {
-                    "Aucune partie à afficher."
+                    tr("Aucune partie à afficher.")
                 },
                 area.x,
                 y + small * 1.2,
@@ -1214,16 +1248,20 @@ impl App {
                 )
             };
             let right = if li {
-                format!("{}{}", g.status, if g.rated { " · classée" } else { "" })
+                format!(
+                    "{}{}",
+                    g.status,
+                    if g.rated { tr(" · classée") } else { "" }
+                )
             } else if g.examined {
-                "analyse".to_string()
+                tr("analyse").to_string()
             } else {
                 format!(
                     "{}+{} {}{}",
                     g.base_min,
                     g.inc_secs,
                     g.kind.label(),
-                    if g.rated { " classée" } else { "" }
+                    if g.rated { tr(" classée") } else { "" }
                 )
             };
             let rw = text_width(&right, &gfx.fonts.regular, small);
@@ -1258,7 +1296,7 @@ impl App {
         let mut y = area.y;
         let enter = o.who.draw(
             Rect::new(area.x, y, area.w * 0.4, bh),
-            "pseudo (vous)",
+            tr("pseudo (vous)"),
             &gfx.fonts.regular,
             small,
         );
@@ -1273,9 +1311,9 @@ impl App {
             u * 0.3,
         );
         for (label, k) in [
-            ("Historique", HistoryKind::History),
-            ("Journal", HistoryKind::Journal),
-            ("Fiche", HistoryKind::Finger),
+            (tr("Historique"), HistoryKind::History),
+            (tr("Journal"), HistoryKind::Journal),
+            (tr("Fiche"), HistoryKind::Finger),
         ] {
             if li && k == HistoryKind::Journal {
                 continue;
@@ -1296,7 +1334,7 @@ impl App {
         if o.history_kind == HistoryKind::Finger {
             let lines: Vec<(String, Color)> = match &o.lobby().finger {
                 Some((_, t)) => t.lines().map(|l| (l.to_string(), IVORY)).collect(),
-                None => vec![("Chargement…".to_string(), MUTED)],
+                None => vec![(tr("Chargement…").to_string(), MUTED)],
             };
             let mut scroll = o.log_scroll;
             // The card reads from the top: scroll counts from its end.
@@ -1313,9 +1351,9 @@ impl App {
         let Some((who, _, entries)) = o.lobby().history.clone() else {
             text(
                 if o.lobby().history_loading || !li {
-                    "Chargement…"
+                    tr("Chargement…")
                 } else {
-                    "Entrez un pseudo Lichess"
+                    tr("Entrez un pseudo Lichess")
                 },
                 area.x,
                 y + small * 1.2,
@@ -1325,20 +1363,20 @@ impl App {
             );
             return out;
         };
-        let head = format!(
-            "{} de {who} · touchez une partie pour l'analyser",
-            if o.history_kind == HistoryKind::Journal {
-                "Journal"
-            } else {
-                "Historique"
-            }
-        );
+        let head = if o.history_kind == HistoryKind::Journal {
+            tr!("Journal de {who} · touchez une partie pour l'analyser", who)
+        } else {
+            tr!(
+                "Historique de {who} · touchez une partie pour l'analyser",
+                who
+            )
+        };
         let hs = fit_size(&head, &gfx.fonts.regular, small, area.w).max(small * 0.8);
         text(&head, area.x, y + small, &gfx.fonts.regular, hs, MUTED);
         y += u * 1.3;
         if entries.is_empty() {
             text(
-                "Aucune partie.",
+                tr("Aucune partie."),
                 area.x,
                 y + small * 1.2,
                 &gfx.fonts.regular,
@@ -1374,7 +1412,7 @@ impl App {
             );
             if button(
                 Rect::new(area.x + area.w - u * 0.4 - an_w, r.y, an_w, r.h),
-                "Analyser",
+                tr("Analyser"),
                 &gfx.fonts.regular,
                 small * 0.9,
                 false,
@@ -1387,7 +1425,7 @@ impl App {
             if !li
                 && button(
                     Rect::new(r.x + r.w + u * 0.3, r.y, ex_w, r.h),
-                    "Examiner",
+                    tr("Examiner"),
                     &gfx.fonts.regular,
                     small * 0.9,
                     false,
@@ -1396,10 +1434,10 @@ impl App {
                 out = act(OA::Examine(i));
             }
             let (res, rc) = match e.result.as_str() {
-                "+" => ("Gain", GREEN),
-                "-" => ("Perte", RED),
-                "=" => ("Nulle", MUTED),
-                "*" => ("Annulée", MUTED),
+                "+" => (tr("Gain"), GREEN),
+                "-" => (tr("Perte"), RED),
+                "=" => (tr("Nulle"), MUTED),
+                "*" => (tr("Annulée"), MUTED),
                 other => (other, IVORY),
             };
             text(
@@ -1466,9 +1504,9 @@ impl App {
         o.chat_to.draw(
             Rect::new(area.x, input_y, to_w, bh),
             if li {
-                "à : pseudo (message)"
+                tr("à : pseudo (message)")
             } else {
-                "à : pseudo, n° canal"
+                tr("à : pseudo, n° canal")
             },
             &gfx.fonts.regular,
             small,
@@ -1482,9 +1520,9 @@ impl App {
             ),
             if o.chat_to.text.trim().is_empty() {
                 if li {
-                    "message à l'adversaire (chat de la partie)"
+                    tr("message à l'adversaire (chat de la partie)")
                 } else {
-                    "message à l'adversaire (say)"
+                    tr("message à l'adversaire (say)")
                 }
             } else {
                 "message"
@@ -1506,10 +1544,10 @@ impl App {
                 break;
             }
         }
-        let mut quick: Vec<(String, String)> = vec![("Adversaire".into(), String::new())];
+        let mut quick: Vec<(String, String)> = vec![(tr("Adversaire").into(), String::new())];
         quick.extend(targets.into_iter().map(|t| {
             let label = if t.chars().all(|c| c.is_ascii_digit()) {
-                format!("Canal {t}")
+                tr!("Canal {t}", t)
             } else {
                 t.clone()
             };
@@ -1534,9 +1572,9 @@ impl App {
         let lines: Vec<(String, Color)> = if o.lobby().chat.is_empty() {
             vec![(
                 if li {
-                    "Le chat de vos parties Lichess s'affiche ici. Un pseudo dans « à » envoie un message privé (lu sur lichess.org)."
+                    tr("Le chat de vos parties Lichess s'affiche ici. Un pseudo dans « à » envoie un message privé (lu sur lichess.org).")
                 } else {
-                    "Les messages reçus s'affichent ici : « tell » privés, canaux (+channel 53 dans la console), et ce que dit votre adversaire."
+                    tr("Les messages reçus s'affichent ici : « tell » privés, canaux (+channel 53 dans la console), et ce que dit votre adversaire.")
                 }
                 .to_string(),
                 MUTED,
@@ -1548,19 +1586,22 @@ impl App {
                 .map(|m| {
                     let (s, c) = match m.kind.as_str() {
                         "me" => (
-                            format!(
-                                "vous → {} : {}",
-                                if m.reply_to.is_empty() {
-                                    "adversaire"
+                            tr!(
+                                "vous → {to} : {text}",
+                                to = if m.reply_to.is_empty() {
+                                    tr("adversaire")
                                 } else {
                                     &m.reply_to
                                 },
-                                m.text
+                                text = m.text
                             ),
                             MUTED,
                         ),
                         "tell" => (format!("{} : {}", m.from, m.text), BRASS),
-                        "say" => (format!("{} (partie) : {}", m.from, m.text), BRASS),
+                        "say" => (
+                            tr!("{from} (partie) : {text}", from = m.from, text = m.text),
+                            BRASS,
+                        ),
                         k => (format!("[{k}] {} : {}", m.from, m.text), IVORY),
                     };
                     (s, c)
@@ -1585,7 +1626,7 @@ impl App {
             if o.is_lichess() {
                 "API Lichess : GET /api/user/pseudo · POST /api/… a=1&b=2"
             } else {
-                "commande FICS (help, who, finger, +channel 53, examine…)"
+                tr("commande FICS (help, who, finger, +channel 53, examine…)")
             },
             &gfx.fonts.regular,
             small,

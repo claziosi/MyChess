@@ -9,6 +9,7 @@
 //!   of the commands sent in "block mode" so each answer is matched to its
 //!   request. It is pure text processing, tested without a network.
 
+use crate::i18n::tr;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
@@ -235,12 +236,12 @@ fn run_reader(
     let addrs = match (host.as_str(), port).to_socket_addrs() {
         Ok(a) => a.collect::<Vec<_>>(),
         Err(e) => {
-            let _ = tx.send(NetEvent::Closed(format!("Serveur introuvable ({e})")));
+            let _ = tx.send(NetEvent::Closed(tr!("Serveur introuvable ({e})", e)));
             return;
         }
     };
     let mut stream = None;
-    let mut last_err = String::from("aucune adresse");
+    let mut last_err = String::from(tr("aucune adresse"));
     for a in addrs {
         match TcpStream::connect_timeout(&a, Duration::from_secs(10)) {
             Ok(s) => {
@@ -251,14 +252,15 @@ fn run_reader(
         }
     }
     let Some(mut reader) = stream else {
-        let _ = tx.send(NetEvent::Closed(format!(
-            "Connexion impossible ({last_err})"
+        let _ = tx.send(NetEvent::Closed(tr!(
+            "Connexion impossible ({last_err})",
+            last_err
         )));
         return;
     };
     let _ = reader.set_nodelay(true);
     let Ok(writer) = reader.try_clone() else {
-        let _ = tx.send(NetEvent::Closed("Connexion impossible".into()));
+        let _ = tx.send(NetEvent::Closed(tr("Connexion impossible").into()));
         return;
     };
     *shared.lock().unwrap() = Some(writer);
@@ -275,15 +277,17 @@ fn run_reader(
     loop {
         let n = match reader.read(&mut buf) {
             Ok(0) => {
-                let _ = tx.send(NetEvent::Closed("Connexion fermée par le serveur".into()));
+                let _ = tx.send(NetEvent::Closed(
+                    tr("Connexion fermée par le serveur").into(),
+                ));
                 break;
             }
             Ok(n) => n,
             Err(e) => {
                 let msg = if shared.lock().unwrap().is_none() {
-                    "Déconnecté".to_string()
+                    tr("Déconnecté").to_string()
                 } else {
-                    format!("Connexion perdue ({e})")
+                    tr!("Connexion perdue ({e})", e)
                 };
                 let _ = tx.send(NetEvent::Closed(msg));
                 break;
@@ -497,11 +501,11 @@ impl GameType {
 
     pub fn label(self) -> &'static str {
         match self {
-            GameType::Lightning => "éclair",
-            GameType::Blitz => "blitz",
-            GameType::Standard => "lente",
-            GameType::Untimed => "sans pendule",
-            GameType::Variant => "variante",
+            GameType::Lightning => tr("éclair"),
+            GameType::Blitz => tr("blitz"),
+            GameType::Standard => tr("lente"),
+            GameType::Untimed => tr("sans pendule"),
+            GameType::Variant => tr("variante"),
         }
     }
 }
@@ -642,27 +646,37 @@ impl Offer {
     /// A French description, from our side.
     pub fn describe(&self) -> String {
         let what = match self.kind.as_str() {
-            "match" => format!("défi : {}", self.params.trim()),
-            "draw" => "nulle".to_string(),
-            "abort" => "annuler la partie".to_string(),
+            "match" => tr!("défi : {params}", params = self.params.trim()),
+            "draw" => tr("nulle").to_string(),
+            "abort" => tr("annuler la partie").to_string(),
             "takeback" => match self.params.trim().parse::<u32>() {
-                Ok(n) if n > 1 => format!("reprendre {n} demi-coups"),
-                _ => "reprendre le dernier coup".to_string(),
+                Ok(n) if n > 1 => tr!("reprendre {n} demi-coups", n),
+                _ => tr("reprendre le dernier coup").to_string(),
             },
-            "adjourn" => "ajourner la partie".to_string(),
-            "pause" => "mettre la partie en pause".to_string(),
-            "unpause" => "reprendre la partie".to_string(),
-            "switch" => "échanger les couleurs".to_string(),
-            "simul" => "rejoindre une simultanée".to_string(),
-            "partner" => "devenir partenaires (bughouse)".to_string(),
-            "seek" => return format!("Recherche d'un adversaire : {}", self.params.trim()),
-            "claim" => return format!("{} a quitté la partie : réclamer la victoire ?", self.who),
+            "adjourn" => tr("ajourner la partie").to_string(),
+            "pause" => tr("mettre la partie en pause").to_string(),
+            "unpause" => tr("reprendre la partie").to_string(),
+            "switch" => tr("échanger les couleurs").to_string(),
+            "simul" => tr("rejoindre une simultanée").to_string(),
+            "partner" => tr("devenir partenaires (bughouse)").to_string(),
+            "seek" => {
+                return tr!(
+                    "Recherche d'un adversaire : {params}",
+                    params = self.params.trim()
+                )
+            }
+            "claim" => {
+                return tr!(
+                    "{who} a quitté la partie : réclamer la victoire ?",
+                    who = self.who
+                )
+            }
             other => other.to_string(),
         };
         if self.from_me {
-            format!("Vous proposez à {} : {what}", self.who)
+            tr!("Vous proposez à {who} : {what}", who = self.who, what)
         } else {
-            format!("{} propose : {what}", self.who)
+            tr!("{who} propose : {what}", who = self.who, what)
         }
     }
 }
@@ -788,18 +802,18 @@ pub struct HistoryEntry {
 impl HistoryEntry {
     pub fn end_label(&self) -> &'static str {
         match self.end.as_str() {
-            "Res" => "abandon",
-            "Mat" => "mat",
-            "Fla" => "temps",
-            "Agr" => "nulle d'un commun accord",
-            "Rep" => "répétition",
-            "50" => "règle des 50 coups",
-            "Stm" => "pat",
-            "Dis" => "déconnexion",
-            "Abo" | "Adj" => "partie ajournée",
-            "NM" => "matériel insuffisant",
-            "TM" => "temps (matériel insuffisant)",
-            "WNM" | "BNM" => "temps, mat impossible",
+            "Res" => tr("abandon"),
+            "Mat" => tr("mat"),
+            "Fla" => tr("temps"),
+            "Agr" => tr("nulle d'un commun accord"),
+            "Rep" => tr("répétition"),
+            "50" => tr("règle des 50 coups"),
+            "Stm" => tr("pat"),
+            "Dis" => tr("déconnexion"),
+            "Abo" | "Adj" => tr("partie ajournée"),
+            "NM" => tr("matériel insuffisant"),
+            "TM" => tr("temps (matériel insuffisant)"),
+            "WNM" | "BNM" => tr("temps, mat impossible"),
             _ => "",
         }
     }
@@ -968,46 +982,38 @@ pub fn parse_game_notice(line: &str) -> Option<(GameEnd, bool)> {
 
 /// French wording of the usual end-of-game reasons.
 pub fn french_reason(reason: &str, white: &str, black: &str) -> String {
-    let who = |name: &str| -> &'static str {
-        if name == white {
-            "les blancs"
-        } else if name == black {
-            "les noirs"
-        } else {
-            ""
-        }
-    };
     let first = reason.split_whitespace().next().unwrap_or("");
     let r = reason.to_lowercase();
-    let side = who(first);
     if r.contains("resigns") {
-        format!("abandon de {first}")
+        tr!("abandon de {first}", first)
     } else if r.contains("checkmated") {
-        "échec et mat".to_string()
+        tr("échec et mat").to_string()
     } else if r.contains("forfeits on time") {
-        if side.is_empty() {
-            "temps écoulé".to_string()
+        if first == white {
+            tr("temps écoulé pour les blancs").to_string()
+        } else if first == black {
+            tr("temps écoulé pour les noirs").to_string()
         } else {
-            format!("temps écoulé pour {side}")
+            tr("temps écoulé").to_string()
         }
     } else if r.contains("ran out of time and") && r.contains("no material") {
-        "temps écoulé, mat impossible".to_string()
+        tr("temps écoulé, mat impossible").to_string()
     } else if r.contains("stalemate") {
-        "pat".to_string()
+        tr("pat").to_string()
     } else if r.contains("mutual agreement") {
-        "d'un commun accord".to_string()
+        tr("d'un commun accord").to_string()
     } else if r.contains("repetition") {
-        "triple répétition".to_string()
+        tr("triple répétition").to_string()
     } else if r.contains("50 move") {
-        "règle des 50 coups".to_string()
+        tr("règle des 50 coups").to_string()
     } else if r.contains("neither player has mating material") {
-        "matériel insuffisant".to_string()
+        tr("matériel insuffisant").to_string()
     } else if r.contains("aborted") {
-        "partie annulée".to_string()
+        tr("partie annulée").to_string()
     } else if r.contains("adjourned") {
-        "partie ajournée".to_string()
+        tr("partie ajournée").to_string()
     } else if r.contains("forfeits by disconnection") {
-        format!("{first} s'est déconnecté")
+        tr!("{first} s'est déconnecté", first)
     } else {
         reason.to_string()
     }
@@ -1072,7 +1078,7 @@ pub fn parse_chat(line: &str) -> Option<ChatMsg> {
     };
     if let Some(ch) = channel {
         let text = rest.strip_prefix(':')?;
-        return Some(msg(&format!("canal {ch}"), text, &ch));
+        return Some(msg(&tr!("canal {ch}", ch), text, &ch));
     }
     for (pat, kind, reply) in [
         (" tells you:", "tell", name),
@@ -1245,9 +1251,11 @@ impl Session {
         self.chat = chat;
         self.state = ConnState::Connecting;
         self.login = Some(login);
-        self.log(format!(
-            "Connexion à {host}:{port}{}…",
-            if timeseal { " (timeseal)" } else { "" }
+        self.log(tr!(
+            "Connexion à {host}:{port}{timeseal}…",
+            host,
+            port,
+            timeseal = if timeseal { " (timeseal)" } else { "" }
         ));
         self.conn = Some(Connection::open(host, port, timeseal));
     }
@@ -1285,7 +1293,7 @@ impl Session {
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
-                        closed = Some("Connexion perdue".into());
+                        closed = Some(tr("Connexion perdue").into());
                         break;
                     }
                 }
@@ -1546,7 +1554,7 @@ impl Session {
             return None;
         }
         if t.starts_with("**** Invalid password") {
-            self.state = ConnState::Failed("Mot de passe incorrect".into());
+            self.state = ConnState::Failed(tr("Mot de passe incorrect").into());
             if let Some(c) = self.conn.take() {
                 c.close();
             }
@@ -1559,7 +1567,7 @@ impl Session {
         if t.contains("is not a registered name") {
             // The server lets unregistered names in for unrated games.
             self.notices.push(Notice::Info(
-                "Ce pseudo n'est pas enregistré : connexion comme invité".into(),
+                tr("Ce pseudo n'est pas enregistré : connexion comme invité").into(),
             ));
             return None;
         }

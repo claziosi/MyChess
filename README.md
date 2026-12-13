@@ -3,8 +3,10 @@
 A cross-platform chess game written **100% in Rust** with [macroquad](https://macroquad.rs):
 Android, iOS, Windows, macOS (and Linux).
 
-The app's interface is in French. Interface labels below are quoted in French,
-followed by their English meaning.
+The app's interface is available in English (default), French, Spanish,
+Portuguese, Simplified Chinese and Japanese: choose it in **Réglages → Langue**
+(Settings → Language). The choice is saved with the other preferences.
+Interface labels below are quoted in French, followed by their English meaning.
 
 On desktop, MyChess starts in **full screen** on first launch. Use **F11** or
 **Réglages → Affichage** (Settings → Display) to switch to windowed mode and
@@ -102,9 +104,11 @@ MyChess/
 │   ├── panel.rs         tabbed panel: toolbar, moves, navigation, settings
 │   ├── icons.rs         drawn icons (toolbar, buttons) and tooltips
 │   ├── assets.rs        embedded fonts and SVG pieces, resvg rendering
+│   ├── i18n.rs          interface languages: tr()/tr!() lookup, locale SAN letters
+│   ├── translations.rs  translation table (French key → en, es, pt, zh, ja)
 │   ├── wood.rs          procedural wood textures (board, frame, background)
 │   └── ui.rs            rounded panels, shadows, text, buttons
-├── assets/            fonts (Cinzel, Lato) and SVG pieces, with their licences
+├── assets/            fonts (Cinzel, Lato, Noto Sans SC/JP) and SVG pieces, with their licences
 └── ios/               Info.plist and iOS build script
 ```
 
@@ -436,3 +440,6 @@ GitHub *release* with one file per platform built.
 - Fonts [Cinzel](https://fonts.google.com/specimen/Cinzel) (Natanael Gama) and
   [Lato](https://fonts.google.com/specimen/Lato) (Łukasz Dziedzic): SIL Open Font License
   (`assets/fonts/`).
+- Fonts [Noto Sans CJK](https://github.com/notofonts/noto-cjk) SC and JP (Google, Adobe):
+  SIL Open Font License (`assets/fonts/OFL-NotoSansCJK.txt`), subset to the characters the
+  interface uses by `tools/cjk_fonts.py` (rerun it after changing Chinese or Japanese texts).

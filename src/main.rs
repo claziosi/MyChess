@@ -6,6 +6,9 @@
 // a console window next to the game. Debug builds keep the console for logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+// First, so that the `tr!` macro is known in every module.
+#[macro_use]
+mod i18n;
 mod assets;
 mod autosave;
 mod background;
@@ -25,6 +28,7 @@ mod review_ui;
 mod series;
 mod storage;
 mod training;
+mod translations;
 mod ui;
 mod wood;
 
@@ -35,6 +39,7 @@ use chess_engine::{
 };
 use clock::{format_time, Clock, TimeControl, TIME_CONTROLS};
 use external::{ExtStats, Score, SfStrength, SharedEngine, Source, UciEngine};
+use i18n::{n_, tr};
 use layout::Layout;
 use macroquad::prelude::*;
 use opponents::OPPONENTS;
@@ -111,6 +116,7 @@ enum Action {
     /// Render resolution, in thousandths of the screen's optimal one.
     SetResolution(u16),
     SetFullscreen(bool),
+    SetLanguage(i18n::Lang),
     /// Resigns the game in progress and opens its analysis.
     ResignAndReview,
     /// Online play (FICS).
@@ -202,9 +208,19 @@ fn score_label(s: Score) -> String {
                 ""
             };
             if cp.abs() >= 1000 {
-                format!("{sign}{},{}", cp.abs() / 100, cp.abs() % 100 / 10)
+                format!(
+                    "{sign}{}{}{}",
+                    cp.abs() / 100,
+                    i18n::decimal_sep(),
+                    cp.abs() % 100 / 10
+                )
             } else {
-                format!("{sign}{},{:02}", cp.abs() / 100, cp.abs() % 100)
+                format!(
+                    "{sign}{}{}{:02}",
+                    cp.abs() / 100,
+                    i18n::decimal_sep(),
+                    cp.abs() % 100
+                )
             }
         }
         Score::Mate(m) if m >= 0 => format!("M{m}"),
@@ -359,15 +375,15 @@ struct Gfx {
 
 fn side_name(s: Side) -> &'static str {
     match s {
-        Side::White => "Blancs",
-        Side::Black => "Noirs",
+        Side::White => tr("Blancs"),
+        Side::Black => tr("Noirs"),
     }
 }
 
-/// Positions per second, in the French style: "850 k pos/s", "1,2 M pos/s".
+/// Positions per second: "850 k pos/s", "1,2 M pos/s" in French.
 fn format_nps(nps: u64) -> String {
     if nps >= 1_000_000 {
-        format!("{:.1} M pos/s", nps as f64 / 1e6).replace('.', ",")
+        format!("{} M pos/s", i18n::decimal(nps as f64 / 1e6, 1))
     } else {
         format!("{} k pos/s", nps / 1000)
     }
@@ -399,9 +415,9 @@ const DESKTOP: bool = cfg!(not(any(target_os = "android", target_os = "ios")));
 /// "12,3 M", "850 k", "920".
 fn format_count(n: u64) -> String {
     if n >= 1_000_000_000 {
-        format!("{:.1} G", n as f64 / 1e9).replace('.', ",")
+        format!("{} G", i18n::decimal(n as f64 / 1e9, 1))
     } else if n >= 1_000_000 {
-        format!("{:.1} M", n as f64 / 1e6).replace('.', ",")
+        format!("{} M", i18n::decimal(n as f64 / 1e6, 1))
     } else if n >= 10_000 {
         format!("{} k", n / 1000)
     } else {
@@ -411,9 +427,9 @@ fn format_count(n: u64) -> String {
 
 fn threads_label(n: usize) -> String {
     if n > 1 {
-        format!("{n} threads")
+        tr!("{n} threads", n)
     } else {
-        "1 thread".to_string()
+        tr("1 thread").to_string()
     }
 }
 
@@ -605,7 +621,7 @@ impl App {
         if self.autoplay {
             self.engine_label()
         } else {
-            "Joueur".to_string()
+            autosave::PLAYER.to_string()
         }
     }
 
@@ -639,23 +655,33 @@ impl App {
         if let Some(s) = self.resigned {
             return Some((
                 Some(s.opposite()),
-                format!("Les {} abandonnent", side_name(s).to_lowercase()),
+                match s {
+                    Side::White => tr("les blancs abandonnent"),
+                    Side::Black => tr("les noirs abandonnent"),
+                }
+                .to_string(),
             ));
         }
         if let Some(s) = self.flagged {
             // No mating material left for the opponent: the game is drawn.
             let pos = self.game.position();
             if pos.occupancy(s.opposite()).count_ones() == 1 {
-                return Some((None, "temps écoulé, mat impossible".to_string()));
+                return Some((None, tr("temps écoulé, mat impossible").to_string()));
             }
             return Some((
                 Some(s.opposite()),
-                format!("temps écoulé pour les {}", side_name(s).to_lowercase()),
+                match s {
+                    Side::White => tr("temps écoulé pour les blancs"),
+                    Side::Black => tr("temps écoulé pour les noirs"),
+                }
+                .to_string(),
             ));
         }
         match self.game.status() {
             GameStatus::Ongoing => None,
-            GameStatus::Checkmate { winner } => Some((Some(winner), "échec et mat".to_string())),
+            GameStatus::Checkmate { winner } => {
+                Some((Some(winner), tr("échec et mat").to_string()))
+            }
             GameStatus::Draw(r) => Some((None, draw_reason(r).to_string())),
         }
     }
@@ -673,7 +699,7 @@ impl App {
     /// or are added after them.
     fn game_pgn_with(&self, extra: &[(&'static str, String)]) -> String {
         let (white, black) = match self.mode {
-            Mode::TwoPlayers => ("Joueur 1".to_string(), "Joueur 2".to_string()),
+            Mode::TwoPlayers => (tr("Joueur 1").to_string(), tr("Joueur 2").to_string()),
             Mode::Saved => self.opened.as_ref().map_or_else(Default::default, |o| {
                 (o.info.white.clone(), o.info.black.clone())
             }),
@@ -696,7 +722,7 @@ impl App {
         let mut tags = vec![
             (
                 "Event",
-                format!("{} contre {}", self.own_name(), self.rival_name()),
+                tr!("{a} contre {b}", a = self.own_name(), b = self.rival_name()),
             ),
             (
                 "Site",
@@ -790,7 +816,10 @@ impl App {
         let fresh_net = self.training.new_net.lock().unwrap().take();
         if let Some((net, generation)) = fresh_net {
             self.nnue = Some((net, generation));
-            self.toast = Some((format!("Réseau NNUE : génération {generation} prête"), now));
+            self.toast = Some((
+                tr!("Réseau NNUE : génération {generation} prête", generation),
+                now,
+            ));
         }
         // Replay: one move per step until the live position.
         if let Some(t) = self.replay {
@@ -838,12 +867,13 @@ impl App {
             series::save_file(&game_name, &self.game_pgn()),
             series::save_file(&format!("{base}_serie.pgn"), &all),
         ) {
-            (Ok(p), Ok(_)) => format!(
-                "Partie et série enregistrées dans {}",
-                p.parent()
+            (Ok(p), Ok(_)) => tr!(
+                "Partie et série enregistrées dans {folder}",
+                folder = p
+                    .parent()
                     .map_or(String::new(), |d| d.display().to_string())
             ),
-            _ => "Impossible d'enregistrer le fichier PGN".to_string(),
+            _ => tr("Impossible d'enregistrer le fichier PGN").to_string(),
         };
         self.toast = Some((msg, get_time()));
     }
@@ -926,7 +956,7 @@ impl App {
         ) || (action == Action::Rematch && self.mode != Mode::Online);
         if local && self.online_busy() {
             self.toast = Some((
-                "Partie en ligne en cours : terminez-la ou abandonnez d'abord".into(),
+                tr("Partie en ligne en cours : terminez-la ou abandonnez d'abord").into(),
                 get_time(),
             ));
             return;
@@ -1058,6 +1088,7 @@ impl App {
                 self.tab = Tab::Game;
             }
             Action::SetPieces(p) => self.piece_set = p,
+            Action::SetLanguage(l) => i18n::set(l),
             Action::SetBoard(b) => self.board_theme = b,
             Action::SetFlipped(f) => self.flipped = f,
             Action::SetResolution(r) => self.resolution = r,
@@ -1692,7 +1723,7 @@ impl App {
     fn status_text(&self) -> (String, Color) {
         if let Some(p) = self.view {
             return (
-                format!("Revue : coup {} sur {}", p, self.game.ply_count()),
+                tr!("Revue : coup {p} sur {n}", p, n = self.game.ply_count()),
                 MUTED,
             );
         }
@@ -1702,8 +1733,9 @@ impl App {
                 why = c.to_uppercase() + &why[1..];
             }
             let s = match winner {
-                Some(w) => format!("{why} : les {} gagnent.", side_name(w).to_lowercase()),
-                None => format!("Partie nulle : {why}."),
+                Some(Side::White) => tr!("{why} : les blancs gagnent.", why),
+                Some(Side::Black) => tr!("{why} : les noirs gagnent.", why),
+                None => tr!("Partie nulle : {why}.", why),
             };
             return (s, BRASS);
         }
@@ -1713,26 +1745,27 @@ impl App {
             let dots = ".".repeat(((get_time() * 2.5) as usize % 3) + 1);
             let mut s = match g {
                 Some(g) if g.playing() && stm == self.human && self.online.engine => {
-                    format!("MyChess réfléchit{dots}")
+                    tr!("MyChess réfléchit{dots}", dots)
                 }
-                Some(g) if g.playing() && stm == self.human => "À vous de jouer".to_string(),
+                Some(g) if g.playing() && stm == self.human => tr("À vous de jouer").to_string(),
                 Some(g) if g.playing() => {
                     let (who, _) = self.online_player(stm);
                     if self.online.premove.is_some() {
-                        format!("{who} réfléchit{dots} (coup anticipé prêt)")
+                        tr!("{who} réfléchit{dots} (coup anticipé prêt)", who, dots)
                     } else {
-                        format!("{who} réfléchit{dots}")
+                        tr!("{who} réfléchit{dots}", who, dots)
                     }
                 }
-                Some(g) if g.examining() => format!(
-                    "Analyse sur FICS · aux {} de jouer",
-                    side_name(stm).to_lowercase()
-                ),
-                Some(g) if g.observing() => format!("Partie {} observée", g.number),
+                Some(g) if g.examining() => match stm {
+                    Side::White => tr("Analyse sur FICS · aux blancs de jouer"),
+                    Side::Black => tr("Analyse sur FICS · aux noirs de jouer"),
+                }
+                .to_string(),
+                Some(g) if g.observing() => tr!("Partie {n} observée", n = g.number),
                 _ => self.online_title(),
             };
             if self.game.is_check() {
-                s.push_str(" · Échec !");
+                s.push_str(tr(" · Échec !"));
             }
             return (s, IVORY);
         }
@@ -1743,14 +1776,18 @@ impl App {
             } else {
                 self.rival_name()
             };
-            format!("{who} réfléchit{}", ".".repeat(dots))
+            tr!("{who} réfléchit{dots}", who, dots = ".".repeat(dots))
         } else if self.mode == Mode::VsComputer {
-            "À vous de jouer".to_string()
+            tr("À vous de jouer").to_string()
         } else {
-            format!("Aux {} de jouer", side_name(stm))
+            match stm {
+                Side::White => tr("Aux blancs de jouer"),
+                Side::Black => tr("Aux noirs de jouer"),
+            }
+            .to_string()
         };
         if self.game.is_check() {
-            s.push_str(" · Échec !");
+            s.push_str(tr(" · Échec !"));
         }
         (s, IVORY)
     }
@@ -1794,7 +1831,12 @@ impl App {
         match self.mode {
             Mode::Online => self.online_player(side),
             Mode::TwoPlayers => (
-                format!("Joueur {}", if side == Side::White { 1 } else { 2 }),
+                if side == Side::White {
+                    tr("Joueur 1")
+                } else {
+                    tr("Joueur 2")
+                }
+                .to_string(),
                 side_name(side).to_string(),
             ),
             Mode::Saved => {
@@ -1804,7 +1846,7 @@ impl App {
                     } else {
                         &o.info.black
                     };
-                    (n.clone(), o.info.kind)
+                    (i18n::tr_dyn(n).to_string(), o.info.kind)
                 });
                 let sub = match kind {
                     Some(k) => format!("{} · {}", side_name(side), k.label()),
@@ -1815,11 +1857,11 @@ impl App {
             Mode::VsComputer if side == self.human && self.autoplay => {
                 let sub = match *self.own_stats.lock().unwrap() {
                     Some(st) => format!(
-                        "{} · {} · {} · prof. {}",
+                        "{} · {} · {} · {}",
                         self.series.score_label(),
                         format_nps(st.nps),
                         threads_label(st.threads),
-                        st.depth
+                        tr!("prof. {depth}", depth = st.depth)
                     ),
                     None => format!("{} · {}", side_name(side), self.series.score_label()),
                 };
@@ -1828,22 +1870,25 @@ impl App {
             Mode::VsComputer if side == self.human => {
                 let sub = if self.series.length > 1 {
                     format!(
-                        "{} · partie {}/{} · {}",
+                        "{} · {} · {}",
                         side_name(side),
-                        self.game_number(),
-                        self.series.length,
+                        tr!(
+                            "partie {n}/{total}",
+                            n = self.game_number(),
+                            total = self.series.length
+                        ),
                         self.series.score_label()
                     )
                 } else {
                     side_name(side).to_string()
                 };
-                ("Vous".to_string(), sub)
+                (tr("Vous").to_string(), sub)
             }
             Mode::VsComputer => {
                 let elo = match self.rival {
                     Rival::Bot(i) => format!("≈ {} Elo", OPPONENTS[i].elo),
                     Rival::Stockfish(SfStrength::Elo(e)) => format!("{e} Elo"),
-                    Rival::Stockfish(SfStrength::Full) => "pleine puissance".to_string(),
+                    Rival::Stockfish(SfStrength::Full) => tr("pleine puissance").to_string(),
                 };
                 let stats = self.rival_stats();
                 // Stockfish's name already tells its strength.
@@ -1854,10 +1899,10 @@ impl App {
                 let sub = match stats {
                     // Like analysis engines: speed, threads and depth, discreet.
                     Some(st) => format!(
-                        "{elo_part}{} · {} · prof. {}",
+                        "{elo_part}{} · {} · {}",
                         format_nps(st.nps),
                         threads_label(st.threads),
-                        st.depth
+                        tr!("prof. {depth}", depth = st.depth)
                     ),
                     None => format!("{} · {elo}", side_name(side)),
                 };
@@ -1906,7 +1951,14 @@ impl App {
         rounded_rect(r, u * 0.5, CARD_BG);
         let fs = (u * 0.72).round();
         let hs = (u * 0.62).round();
-        let head = ["Moteur", "Éval.", "Prof.", "Vitesse", "Nœuds", "Thr."];
+        let head = [
+            tr("Moteur"),
+            tr("Éval."),
+            tr("Prof."),
+            tr("Vitesse"),
+            tr("Nœuds"),
+            tr("Thr."),
+        ];
         // Column bounds, as fractions of the width: the name is left-aligned,
         // the figures are right-aligned so they line up under their header.
         let bounds = [
@@ -2150,7 +2202,7 @@ impl App {
         rounded_rect(card, l.unit * 0.8, PANEL_BG);
         rounded_outline(card, l.unit * 0.8, 1.0, BRASS_SOFT);
         text_in(
-            "Promotion",
+            tr("Promotion"),
             Rect::new(card.x, card.y + gap, card.w, l.unit * 2.0),
             &gfx.fonts.title,
             (l.unit * 1.2).round(),
@@ -2220,9 +2272,9 @@ impl App {
         rounded_outline(panel, u * 0.8, 1.0, BRASS_SOFT);
 
         let title = if s.step == 0 {
-            "Choisissez votre adversaire"
+            tr("Choisissez votre adversaire")
         } else {
-            "Votre série"
+            tr("Votre série")
         };
         let tsize = fit_size(title, &gfx.fonts.title, u * 1.5, panel.w - u * 6.0);
         text_in(
@@ -2339,22 +2391,22 @@ impl App {
                 (
                     "Stockfish",
                     if matches!(self.stockfish_source, Some(Source::External(_))) {
-                        "Moteur externe · de 2400 à pleine puissance"
+                        tr("Moteur externe · de 2400 à pleine puissance")
                     } else {
-                        "Stockfish 19 intégré · de 2400 à pleine puissance"
+                        tr("Stockfish 19 intégré · de 2400 à pleine puissance")
                     },
                     if found {
-                        "Le plus fort moteur libre. Choisissez sa force à l'étape suivante."
+                        tr("Le plus fort moteur libre. Choisissez sa force à l'étape suivante.")
                     } else if cfg!(feature = "stockfish") {
-                        "Indisponible sur cet appareil (processeur trop ancien)."
+                        tr("Indisponible sur cet appareil (processeur trop ancien).")
                     } else {
-                        "Introuvable : téléchargez-le sur stockfishchess.org et placez-le à côté de MyChess."
+                        tr("Introuvable : téléchargez-le sur stockfishchess.org et placez-le à côté de MyChess.")
                     },
                     "2400+".to_string(),
                 )
             } else {
                 let o = &OPPONENTS[i];
-                (o.name, o.title, o.bio, format!("≈ {}", o.elo))
+                (o.name, tr(o.title), tr(o.bio), format!("≈ {}", o.elo))
             };
             let tx = r.x + pad * 2.0 + av;
             let tw = r.x + r.w - pad - tx;
@@ -2425,9 +2477,10 @@ impl App {
                     } else {
                         self.toast = Some((
                             if cfg!(feature = "stockfish") {
-                                "Stockfish ne peut pas fonctionner sur cet appareil.".to_string()
+                                tr("Stockfish ne peut pas fonctionner sur cet appareil.")
+                                    .to_string()
                             } else {
-                                "Stockfish introuvable : placez l'exécutable « stockfish » à côté de MyChess, ou indiquez son chemin dans MYCHESS_STOCKFISH.".to_string()
+                                tr("Stockfish introuvable : placez l'exécutable « stockfish » à côté de MyChess, ou indiquez son chemin dans MYCHESS_STOCKFISH.").to_string()
                             },
                             get_time(),
                         ));
@@ -2490,7 +2543,7 @@ impl App {
         let (name, sub) = match s.rival {
             Rival::Bot(i) => (
                 OPPONENTS[i].name.to_string(),
-                format!("{} · ≈ {} Elo", OPPONENTS[i].title, OPPONENTS[i].elo),
+                format!("{} · ≈ {} Elo", tr(OPPONENTS[i].title), OPPONENTS[i].elo),
             ),
             Rival::Stockfish(_) => (
                 "Stockfish".to_string(),
@@ -2517,7 +2570,7 @@ impl App {
             fit_size(&sub, &gfx.fonts.regular, u * 0.8, tw),
             MUTED,
         );
-        if button(change, "Changer", &gfx.fonts.regular, u * 0.85, false) {
+        if button(change, tr("Changer"), &gfx.fonts.regular, u * 0.85, false) {
             s.step = 0;
         }
         y += head.h + u * 0.8;
@@ -2546,15 +2599,15 @@ impl App {
         // Who faces the opponent: the player, or our engine.
         section(
             &mut y,
-            "Face à lui",
+            tr("Face à lui"),
             if s.autoplay {
-                "MyChess à pleine puissance joue seul, la série s'enchaîne"
+                tr("MyChess à pleine puissance joue seul, la série s'enchaîne")
             } else {
-                "c'est vous qui jouez"
+                tr("c'est vous qui jouez")
             },
         );
         let mut f = Flow::new(body.x, y, body.w, chip_h, gap);
-        for (label, auto) in [("Vous", false), ("MyChess (notre moteur)", true)] {
+        for (label, auto) in [(tr("Vous"), false), (tr("MyChess (notre moteur)"), true)] {
             if chip(f.next(chip_w(label)), label, font, fs, s.autoplay == auto) {
                 s.autoplay = auto;
             }
@@ -2564,10 +2617,10 @@ impl App {
         // Stockfish strength.
         if let Rival::Stockfish(cur) = s.rival {
             let hint = match cur {
-                SfStrength::Elo(_) => "bridé (UCI_Elo), 1 thread",
-                SfStrength::Full => "aucune limite, tous les threads choisis",
+                SfStrength::Elo(_) => tr("bridé (UCI_Elo), 1 thread"),
+                SfStrength::Full => tr("aucune limite, tous les threads choisis"),
             };
-            section(&mut y, "Force de Stockfish", hint);
+            section(&mut y, tr("Force de Stockfish"), hint);
             let mut f = Flow::new(body.x, y, body.w, chip_h, gap);
             for st in SfStrength::ALL {
                 let label = st.label();
@@ -2580,15 +2633,19 @@ impl App {
 
         // Time control.
         let hint = match s.tc {
-            None => "chacun prend son temps".to_string(),
-            Some(tc) if tc.inc_secs == 0 => format!("{} · temps fixe", tc.family()),
-            Some(tc) => format!("{} · Fischer, +{} s par coup", tc.family(), tc.inc_secs),
+            None => tr("chacun prend son temps").to_string(),
+            Some(tc) if tc.inc_secs == 0 => tr!("{family} · temps fixe", family = tc.family()),
+            Some(tc) => tr!(
+                "{family} · Fischer, +{inc} s par coup",
+                family = tc.family(),
+                inc = tc.inc_secs
+            ),
         };
-        section(&mut y, "Cadence", &hint);
+        section(&mut y, tr("Cadence"), &hint);
         let mut f = Flow::new(body.x, y, body.w, chip_h, gap);
         if chip(
-            f.next(chip_w("Sans pendule")),
-            "Sans pendule",
+            f.next(chip_w(tr("Sans pendule"))),
+            tr("Sans pendule"),
             font,
             fs,
             s.tc.is_none(),
@@ -2605,7 +2662,7 @@ impl App {
             }
         }
         let is_custom = s.custom_on;
-        let label = "Personnalisée…";
+        let label = tr("Personnalisée…");
         if chip(f.next(chip_w(label)), label, font, fs, is_custom) {
             s.tc = Some(s.custom);
             s.custom_on = true;
@@ -2618,14 +2675,14 @@ impl App {
             let base_min = s.custom.base_secs / 60;
             let steppers: [(&str, String, &[u32], u32, bool); 2] = [
                 (
-                    "Temps initial",
-                    format!("{base_min} min"),
+                    tr("Temps initial"),
+                    tr!("{n} min", n = base_min),
                     &CUSTOM_BASES,
                     base_min,
                     true,
                 ),
                 (
-                    "Incrément",
+                    tr("Incrément"),
                     format!("+{} s", s.custom.inc_secs),
                     &CUSTOM_INCS,
                     s.custom.inc_secs,
@@ -2668,8 +2725,8 @@ impl App {
         // Number of games.
         section(
             &mut y,
-            "Nombre de parties",
-            "score mis à jour après chaque partie",
+            tr("Nombre de parties"),
+            tr("score mis à jour après chaque partie"),
         );
         let mut f = Flow::new(body.x, y, body.w, chip_h, gap);
         for n in SERIES_LENGTHS {
@@ -2691,12 +2748,12 @@ impl App {
             body.x,
             left_w,
             if s.autoplay {
-                "Pièces de MyChess"
+                tr("Pièces de MyChess")
             } else {
-                "Vos pièces"
+                tr("Vos pièces")
             },
             if s.length > 1 {
-                "pour la 1re partie, puis on alterne"
+                tr("pour la 1re partie, puis on alterne")
             } else {
                 ""
             },
@@ -2719,16 +2776,17 @@ impl App {
                         y,
                         x,
                         w,
-                        "Évaluation de MyChess",
-                        "classique ou réseau entraîné ici",
+                        tr("Évaluation de MyChess"),
+                        tr("classique ou réseau entraîné ici"),
                     );
                     let mut f = Flow::new(x, y + u * 1.4, w, chip_h, gap);
                     let nnue = if compact {
                         format!("NNUE g{g}")
                     } else {
-                        format!("NNUE (génération {g})")
+                        tr!("NNUE (génération {g})", g)
                     };
-                    for (label, on) in [("Classique", false), (nnue.as_str(), true)] {
+                    for (label, on) in [(tr("Classique|évaluation"), false), (nnue.as_str(), true)]
+                    {
                         let width = chip_w(label).min(w / 2.0 - gap);
                         if chip(f.next(width), label, font, fs, s.use_nnue == on) {
                             s.use_nnue = on;
@@ -2737,11 +2795,11 @@ impl App {
                     bottom = bottom.max(f.bottom());
                 }
                 None => {
-                    section_in(y, x, w, "Évaluation de MyChess", "");
+                    section_in(y, x, w, tr("Évaluation de MyChess"), "");
                     let note = if compact {
-                        "Classique · sans réseau"
+                        tr("Classique · sans réseau")
                     } else {
-                        "classique · pas encore de réseau NNUE (voir Entraînement)"
+                        tr("classique · pas encore de réseau NNUE (voir Entraînement)")
                     };
                     text(
                         note,
@@ -2760,25 +2818,31 @@ impl App {
         let max = max_threads();
         let note = match s.rival {
             Rival::Stockfish(SfStrength::Elo(_)) if s.autoplay => {
-                format!("{max} disponibles · pour MyChess (Stockfish bridé joue sur 1)")
+                tr!(
+                    "{max} disponibles · pour MyChess (Stockfish bridé joue sur 1)",
+                    max
+                )
             }
             Rival::Stockfish(SfStrength::Full) if s.autoplay => {
-                format!("{max} disponibles · pour MyChess et pour Stockfish")
+                tr!("{max} disponibles · pour MyChess et pour Stockfish", max)
             }
-            _ if s.autoplay => format!("{max} disponibles · pour MyChess"),
+            _ if s.autoplay => tr!("{max} disponibles · pour MyChess", max),
             Rival::Stockfish(SfStrength::Elo(_)) => {
-                format!("{max} disponibles · Stockfish bridé n'en utilise qu'un")
+                tr!(
+                    "{max} disponibles · Stockfish bridé n'en utilise qu'un",
+                    max
+                )
             }
             Rival::Bot(i)
                 if chess_engine::strength(OPPONENTS[i].strength)
                     .depth
                     .is_some_and(|d| d <= 6) =>
             {
-                format!("{max} disponibles · ce personnage joue sur 1 thread")
+                tr!("{max} disponibles · ce personnage joue sur 1 thread", max)
             }
-            _ => format!("{max} processeurs logiques disponibles"),
+            _ => tr!("{max} processeurs logiques disponibles", max),
         };
-        section(&mut y, "Threads de calcul", &note);
+        section(&mut y, tr("Threads de calcul"), &note);
         let mut f = Flow::new(body.x, y, body.w, chip_h, gap);
         let choices = thread_choices();
         let width = (u * 3.2).min(body.w / choices.len() as f32 - gap);
@@ -2795,13 +2859,13 @@ impl App {
         let bw = (body.w * 0.57).min(u * 14.0);
         let go = Rect::new(body.x + body.w - bw, by, bw, bh);
         let back = Rect::new(go.x - bw * 0.6 - u * 0.6, by, bw * 0.6, bh);
-        if button(back, "Retour", &gfx.fonts.regular, u * 0.95, false) {
+        if button(back, tr("Retour"), &gfx.fonts.regular, u * 0.95, false) {
             s.step = 0;
         }
         let label = if s.length > 1 {
-            "Commencer la série"
+            tr("Commencer la série")
         } else {
-            "Commencer la partie"
+            tr("Commencer la partie")
         };
         button(go, label, &gfx.fonts.bold, u * 1.0, true)
     }
@@ -2821,7 +2885,7 @@ impl App {
         soft_shadow(panel, u, u * 1.5, vec2(0.0, u * 0.5), 0.6);
         rounded_rect(panel, u * 0.8, PANEL_BG);
         rounded_outline(panel, u * 0.8, 1.0, BRASS_SOFT);
-        let title = "Entraînement NNUE";
+        let title = tr("Entraînement NNUE");
         text_in(
             title,
             Rect::new(
@@ -2859,20 +2923,22 @@ impl App {
 
         // Phase and progress bar.
         let (phase, progress) = match st.phase {
-            _ if !running => ("En pause".to_string(), None),
-            training::Phase::Idle => ("Pause en cours…".to_string(), None),
+            _ if !running => (tr("En pause").to_string(), None),
+            training::Phase::Idle => (tr("Pause en cours…").to_string(), None),
             training::Phase::Playing => (
-                format!(
-                    "Parties contre lui-même · {} / {} positions avant l'apprentissage",
-                    format_count(st.fresh.min(training::ROUND_POSITIONS)),
-                    format_count(training::ROUND_POSITIONS)
+                tr!(
+                    "Parties contre lui-même · {done} / {total} positions avant l'apprentissage",
+                    done = format_count(st.fresh.min(training::ROUND_POSITIONS)),
+                    total = format_count(training::ROUND_POSITIONS)
                 ),
                 Some(st.progress),
             ),
             training::Phase::Training { epoch, epochs } => (
-                format!(
-                    "Apprentissage de la génération {} · époque {epoch} / {epochs}",
-                    st.generation + 1
+                tr!(
+                    "Apprentissage de la génération {g} · époque {epoch} / {epochs}",
+                    g = st.generation + 1,
+                    epoch,
+                    epochs
                 ),
                 Some(st.progress),
             ),
@@ -2903,31 +2969,34 @@ impl App {
 
         // Counters.
         let speed = if running && st.positions_per_sec > 0.0 {
-            format!("{:.0} positions/s", st.positions_per_sec)
+            tr!(
+                "{n} positions/s",
+                n = format!("{:.0}", st.positions_per_sec)
+            )
         } else {
             "–".to_string()
         };
         let rows = [
-            ("Positions cette session", format_count(st.session)),
+            (tr("Positions cette session"), format_count(st.session)),
             (
-                "Positions au total (depuis le début)",
+                tr("Positions au total (depuis le début)"),
                 format_count(st.all_time),
             ),
             (
-                "Positions gardées pour l'apprentissage",
+                tr("Positions gardées pour l'apprentissage"),
                 format_count(st.positions),
             ),
-            ("Vitesse de génération", speed),
+            (tr("Vitesse de génération"), speed),
             (
-                "Génération du réseau",
+                tr("Génération du réseau"),
                 if st.generation == 0 {
-                    "aucune (1re après 2 M positions)".to_string()
+                    tr("aucune (1re après 2 M positions)").to_string()
                 } else {
                     st.generation.to_string()
                 },
             ),
             (
-                "Perte de validation (dernière génération)",
+                tr("Perte de validation (dernière génération)"),
                 st.val_loss.map_or("–".to_string(), |v| format!("{v:.5}")),
             ),
         ];
@@ -2958,15 +3027,18 @@ impl App {
         y += u * 1.2;
 
         // Threads.
-        let label = "Threads";
+        let label = tr("Threads");
         text(label, x, y + u * 0.9, &gfx.fonts.bold, fs, BRASS);
         let hint = if running && st.threads != self.training_threads {
-            format!(
-                "{} en cours · le nouveau choix vaut à la reprise",
-                st.threads
+            tr!(
+                "{n} en cours · le nouveau choix vaut à la reprise",
+                n = st.threads
             )
         } else {
-            format!("{} processeurs logiques disponibles", max_threads())
+            tr!(
+                "{max} processeurs logiques disponibles",
+                max = max_threads()
+            )
         };
         let lw = text_width(label, &gfx.fonts.bold, fs);
         text(
@@ -3007,11 +3079,12 @@ impl App {
         // Where the files are, and a word on what to expect.
         let folder = training::dir().map_or(String::new(), |d| d.display().to_string());
         let notes = [
-            format!("Dossier : {folder}"),
-            "Tout est sauvegardé : vous pouvez fermer l'application et reprendre le lendemain."
+            tr!("Dossier : {folder}", folder),
+            tr("Tout est sauvegardé : vous pouvez fermer l'application et reprendre le lendemain.")
                 .to_string(),
-            "Les premières générations jouent moins bien que l'évaluation classique ;".to_string(),
-            "le réseau la dépasse en général après plusieurs dizaines de millions de positions."
+            tr("Les premières générations jouent moins bien que l'évaluation classique ;")
+                .to_string(),
+            tr("le réseau la dépasse en général après plusieurs dizaines de millions de positions.")
                 .to_string(),
         ];
         let ns = u * 0.72;
@@ -3029,14 +3102,14 @@ impl App {
         let stopping = running && self.training.stopping();
         let label = if !running {
             if st.all_time > 0 {
-                "Reprendre l'entraînement"
+                tr("Reprendre l'entraînement")
             } else {
-                "Démarrer l'entraînement"
+                tr("Démarrer l'entraînement")
             }
         } else if stopping {
-            "Pause en cours…"
+            tr("Pause en cours…")
         } else {
-            "Mettre en pause"
+            tr("Mettre en pause")
         };
         if button(go, label, &gfx.fonts.bold, u * 0.95, !running) && !stopping {
             if running {
@@ -3046,7 +3119,7 @@ impl App {
             }
         }
         if let Some(e) = &st.error {
-            let e = ellipsize(&format!("Erreur : {e}"), font, ns, go.x - x - u);
+            let e = ellipsize(&tr!("Erreur : {e}", e), font, ns, go.x - x - u);
             text(
                 &e,
                 x,
@@ -3092,35 +3165,36 @@ impl App {
                 .is_some_and(|g| (g.relation == 1 || g.relation == -1) && !g.archived);
         let title = match winner {
             None if self.mode == Mode::Online && !why_is_draw(&why) => {
-                "Partie terminée".to_string()
+                tr("Partie terminée").to_string()
             }
-            None => "Partie nulle".to_string(),
-            Some(w) if online_played && w == self.human => "Victoire !".to_string(),
-            Some(_) if online_played => format!("{} l'emporte", self.rival_name()),
-            Some(w) if vs && self.autoplay && w == self.human => "MyChess gagne".to_string(),
-            Some(w) if vs && w == self.human => "Victoire !".to_string(),
-            Some(_) if vs => format!("{} l'emporte", self.rival_name()),
-            Some(w) => format!("Les {} gagnent", side_name(w).to_lowercase()),
+            None => tr("Partie nulle").to_string(),
+            Some(w) if online_played && w == self.human => tr("Victoire !").to_string(),
+            Some(_) if online_played => tr!("{who} l'emporte", who = self.rival_name()),
+            Some(w) if vs && self.autoplay && w == self.human => tr("MyChess gagne").to_string(),
+            Some(w) if vs && w == self.human => tr("Victoire !").to_string(),
+            Some(_) if vs => tr!("{who} l'emporte", who = self.rival_name()),
+            Some(Side::White) => tr("Les blancs gagnent").to_string(),
+            Some(Side::Black) => tr("Les noirs gagnent").to_string(),
         };
         let mut sub = why;
         if let Some(c) = sub.get(..1) {
             sub = c.to_uppercase() + &sub[1..];
         }
-        sub.push('.');
+        sub.push_str(i18n::period());
         let series_line = (vs && self.series.length > 1).then(|| {
             if self.series.is_finished() {
-                format!(
-                    "Série terminée : {}  ·  {} / {}",
-                    self.series.score_label(),
-                    self.series.points(),
-                    self.series.length
+                tr!(
+                    "Série terminée : {score}  ·  {points} / {total}",
+                    score = self.series.score_label(),
+                    points = self.series.points(),
+                    total = self.series.length
                 )
             } else {
-                format!(
-                    "Série : partie {}/{}  ·  {}",
-                    self.series.records.len(),
-                    self.series.length,
-                    self.series.score_label()
+                tr!(
+                    "Série : partie {n}/{total}  ·  {score}",
+                    n = self.series.records.len(),
+                    total = self.series.length,
+                    score = self.series.score_label()
                 )
             }
         });
@@ -3168,26 +3242,26 @@ impl App {
         let countdown;
         let next = if self.mode == Mode::Online {
             if online_played {
-                "Revanche"
+                tr("Revanche")
             } else {
-                "En ligne"
+                tr("En ligne")
             }
         } else if !vs || self.series.length == 1 {
-            "Rejouer"
+            tr("Rejouer")
         } else if self.series.is_finished() {
-            "Rejouer la série"
+            tr("Rejouer la série")
         } else if let (true, Some(t)) = (self.autoplay, self.ended_at) {
             let left = (AUTO_NEXT_SECS - (get_time() - t)).ceil().max(1.0);
-            countdown = format!("Suivante ({left} s)");
+            countdown = tr!("Suivante ({left} s)", left);
             &countdown
         } else {
-            "Partie suivante"
+            tr("Partie suivante")
         };
         labels.push((next, 0));
-        labels.push(("Voir la partie", 1));
-        labels.push(("Analyser", 3));
+        labels.push((tr("Voir la partie"), 1));
+        labels.push((tr("Analyser"), 3));
         if DESKTOP {
-            labels.push(("Sauver PGN", 2));
+            labels.push((tr("Sauver PGN"), 2));
         }
         let gap = u * 0.5;
         let pad = u * 0.8;
@@ -3255,34 +3329,26 @@ impl App {
     }
 }
 
-/// Converts SAN piece letters to French notation (Roi, Dame, Tour, Fou, Cavalier).
-fn french_san(san: &str) -> String {
-    san.chars()
-        .map(|c| match c {
-            'K' => 'R',
-            'Q' => 'D',
-            'R' => 'T',
-            'B' => 'F',
-            'N' => 'C',
-            other => other,
-        })
-        .collect()
-}
-
 /// An online result without winner that is really a draw (not an abort).
 fn why_is_draw(why: &str) -> bool {
-    !matches!(
-        why,
-        "partie annulée" | "partie ajournée" | "partie quittée" | "déconnexion" | "en cours"
-    )
+    // French in games saved before the translation.
+    ![
+        n_("partie annulée"),
+        n_("partie ajournée"),
+        n_("partie quittée"),
+        n_("déconnexion"),
+        n_("en cours"),
+    ]
+    .iter()
+    .any(|&w| why == w || why == tr(w))
 }
 
 fn draw_reason(r: DrawReason) -> &'static str {
     match r {
-        DrawReason::Stalemate => "pat",
-        DrawReason::FiftyMoveRule => "règle des 50 coups",
-        DrawReason::ThreefoldRepetition => "triple répétition",
-        DrawReason::InsufficientMaterial => "matériel insuffisant",
+        DrawReason::Stalemate => tr("pat"),
+        DrawReason::FiftyMoveRule => tr("règle des 50 coups"),
+        DrawReason::ThreefoldRepetition => tr("triple répétition"),
+        DrawReason::InsufficientMaterial => tr("matériel insuffisant"),
     }
 }
 
@@ -3331,6 +3397,13 @@ async fn main() {
     }));
     let mut app = App::new();
     app.load_prefs();
+    // MYCHESS_LANG=ja shows the interface in another language (screenshots).
+    if let Some(l) = std::env::var("MYCHESS_LANG")
+        .ok()
+        .and_then(|l| i18n::Lang::from_code(&l))
+    {
+        i18n::set(l);
+    }
     // Development aid: MYCHESS_REVIEW_DEMO="e2e4 e7e5 ..." loads a game
     // between two players and opens its review.
     if let Ok(moves) = std::env::var("MYCHESS_REVIEW_DEMO") {
@@ -3416,7 +3489,7 @@ async fn main() {
     // changes from now on are written.
     app.prefs_written = app.prefs_text();
     let mut gfx = Gfx {
-        fonts: Fonts::load(),
+        fonts: Fonts::load(i18n::current()),
         art: PieceArt::load(),
         portraits: Portraits::load(&OPPONENTS.map(|o| o.portrait)),
         board: wood::BoardCache::default(),
@@ -3483,6 +3556,10 @@ async fn main() {
         if let Some(a) = action.filter(|_| app.promotion.is_none() && !consumed && !setup_was_open)
         {
             app.apply(a);
+        }
+        // A new language may need other fonts (Chinese, Japanese).
+        if gfx.fonts.lang != i18n::current() {
+            gfx.fonts = Fonts::load(i18n::current());
         }
 
         // Keyboard shortcuts on desktop (only navigation while reviewing),
