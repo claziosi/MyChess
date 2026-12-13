@@ -5,7 +5,7 @@ set -u
 APK=$(ls apk/*.apk | head -1)
 adb install -r "$APK"
 adb logcat -c
-adb shell am start -n com.claziosi.mychess/.MainActivity
+adb shell am start -n io.naja.mychess/.MainActivity
 sleep 25
 echo "===== logcat (app, crashes) ====="
 adb logcat -d | grep -iE "mychess|miniquad|panic|FATAL|AndroidRuntime|libc  |DEBUG   " | tail -80

@@ -15,7 +15,7 @@ pub fn config_dir() -> Option<PathBuf> {
     if cfg!(target_os = "android") {
         // The app's own internal storage (private to the app; the package
         // name is the one of Cargo.toml's Android section).
-        return Some(PathBuf::from("/data/data/com.claziosi.mychess/files"));
+        return Some(PathBuf::from("/data/data/io.naja.mychess/files"));
     }
     if cfg!(target_os = "windows") {
         return std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("MyChess"));

@@ -8,7 +8,7 @@ Actions > CI > Run workflow, plates-formes `android` (ou `toutes`), case
 
 1. Console Firebase (https://console.firebase.google.com) : créer un projet
    « MyChess » (Google Analytics inutile).
-2. Ajouter une application Android, nom de package **`com.claziosi.mychess`**
+2. Ajouter une application Android, nom de package **`io.naja.mychess`**
    (pas besoin de télécharger `google-services.json`, l'appli n'utilise pas le SDK Firebase).
    Noter l'**ID d'application** (`1:…:android:…`, Paramètres du projet > Général).
 3. Menu App Distribution > « Commencer », puis onglet Testeurs et groupes :
