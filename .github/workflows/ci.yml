@@ -192,7 +192,7 @@ jobs:
   # Sends the APK to Firebase App Distribution. Needs (repository settings):
   #  - secret FIREBASE_SERVICE_ACCOUNT: JSON key of a service account with the
   #    "Firebase App Distribution Admin" role;
-  #  - variable FIREBASE_ANDROID_APP_ID: the Android app id (1:…:android:…);
+  #  - variable FIREBASE_ANDROID_APP_ID (optional): another Android app id than MyChess's;
   #  - variable FIREBASE_TESTER_GROUPS (optional): group aliases, comma-separated.
   firebase:
     name: Envoyer aux testeurs (Firebase)
@@ -209,7 +209,8 @@ jobs:
           node-version: '22'
       - name: Firebase App Distribution
         env:
-          APP_ID: ${{ vars.FIREBASE_ANDROID_APP_ID }}
+          # Not a secret: the variable only overrides it (another Firebase project).
+          APP_ID: ${{ vars.FIREBASE_ANDROID_APP_ID || '1:178014158799:android:b12814506a81fd581cdcba' }}
           GROUPS: ${{ vars.FIREBASE_TESTER_GROUPS }}
           SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           NOTES: ${{ inputs.notes }}
