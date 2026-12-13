@@ -334,7 +334,7 @@ en passant, promotions, clouages et échecs à la découverte d'un seul coup.
 
 ## Android
 
-Le plus simple : la CI (agent du VPS) construit l'APK à chaque push (artefact
+Le plus simple : la CI (agent Linux) construit l'APK à chaque push (artefact
 `mychess-android` de l'onglet *Actions*). Il cible Android 15 (SDK 35), sinon
 Google Play Protect bloque l'installation.
 
@@ -403,11 +403,11 @@ Pour l'App Store, il faudra aussi des icônes et passer par Xcode/Transporter.
 `.github/workflows/ci.yml` n'utilise aucun runner hébergé par GitHub, seulement
 des agents auto-hébergés :
 
-- **agent du VPS** (`self-hosted`, `Linux`) : format + clippy + tests du moteur,
+- **agent Linux** (`self-hosted`, `Linux`) : format + clippy + tests du moteur,
   build Linux, build Windows (compilation croisée MinGW, `x86_64-pc-windows-gnu`)
   et APK Android (SDK 35, NDK, cargo-quad-apk). `ci/selfhosted-linux-deps.sh`
   installe les paquets manquants (il faut être root ou avoir `sudo` sans mot de passe) ;
-- **agent du MacBook** (`self-hosted`, `macOS`, Xcode installé) : `MyChess.app`
+- **agent macOS** (`self-hosted`, `macOS`, Xcode installé) : `MyChess.app`
   universelle pour macOS et app iOS (appareil sans signature + simulateur), via
   `ci/apple-package.sh`.
 

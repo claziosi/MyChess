@@ -18,13 +18,13 @@ Actions > CI > Run workflow, plates-formes `android` (ou `toutes`), case
    puis Clés > Ajouter une clé > JSON.
 5. GitHub, dépôt > Settings > Secrets and variables > Actions :
    - secret `FIREBASE_SERVICE_ACCOUNT` = contenu complet du fichier JSON ;
-   - variable `FIREBASE_ANDROID_APP_ID` : inutile, l'ID de MyChess
-     (`1:178014158799:android:b12814506a81fd581cdcba`) est déjà dans `ci.yml` ;
+   - variable `FIREBASE_ANDROID_APP_ID` = l'ID de l'application Android
+     (Paramètres du projet Firebase > Vos applications, forme `1:…:android:…`) ;
    - variable `FIREBASE_TESTER_GROUPS` = `amis` (plusieurs : séparés par des virgules).
 
 ## Signature
 
-Sans autre réglage, l'APK est signé avec la clé de debug de l'agent VPS
+Sans autre réglage, l'APK est signé avec la clé de debug de l'agent Linux
 (`~/.android/debug.keystore` de l'utilisateur du runner) : elle doit rester la même,
 sinon les testeurs devront désinstaller avant de mettre à jour. Pour une clé
 à soi (indispensable plus tard pour le Play Store) :
