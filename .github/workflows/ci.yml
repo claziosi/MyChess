@@ -14,7 +14,7 @@ on:
       platforms:
         description: Plates-formes à construire
         type: choice
-        options: [toutes, macos, windows]
+        options: [toutes, macos, windows, android]
         default: toutes
 
 env:
@@ -45,7 +45,7 @@ jobs:
   linux-windows:
     name: Build Linux + Windows
     # A Windows-only run skips the Linux build.
-    if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'macos'
+    if: github.event_name != 'workflow_dispatch' || (inputs.platforms != 'macos' && inputs.platforms != 'android')
     runs-on: [self-hosted, Linux]
     steps:
       - uses: actions/checkout@v4
@@ -91,7 +91,7 @@ jobs:
 
   android:
     name: Build APK Android
-    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'toutes'
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'toutes' || inputs.platforms == 'android'
     runs-on: [self-hosted, Linux]
     env:
       NDK_VERSION: 27.2.12479018
@@ -135,7 +135,7 @@ jobs:
 
   apple:
     name: Build macOS + iOS
-    if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'windows'
+    if: github.event_name != 'workflow_dispatch' || (inputs.platforms != 'windows' && inputs.platforms != 'android')
     runs-on: [self-hosted, macOS]
     steps:
       - uses: actions/checkout@v4
@@ -161,7 +161,7 @@ jobs:
 
   release:
     name: Publier la version
-    # always(): a macOS-only (or Windows-only) run skips the other build jobs; publish anyway
+    # always(): a macOS-, Windows- or Android-only run skips the other build jobs; publish anyway
     # as long as nothing failed.
     if: >-
       always() && !failure() && !cancelled() &&
