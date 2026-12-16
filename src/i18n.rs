@@ -10,7 +10,7 @@
 //! Texts kept in constants are marked with `n_` and translated where shown.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -78,17 +78,214 @@ impl Lang {
     }
 }
 
-/// English unless the player chose another language (French in the tests,
+/// The system's language at launch (`follow_system`), or the one the player
+/// chose; English when the system's is not one of ours (French in the tests,
 /// which check French texts).
 static CURRENT: AtomicU8 = AtomicU8::new(if cfg!(test) { 1 } else { 0 });
+
+/// True once the player chose a language (in the settings or in the
+/// preferences file): only then is it kept in the preferences, so the
+/// interface follows the system's language until a choice is made.
+static CHOSEN: AtomicBool = AtomicBool::new(false);
 
 pub fn current() -> Lang {
     Lang::ALL[CURRENT.load(Ordering::Relaxed) as usize]
 }
 
-pub fn set(lang: Lang) {
+fn store(lang: Lang) {
     let i = Lang::ALL.iter().position(|&l| l == lang).unwrap_or(0);
     CURRENT.store(i as u8, Ordering::Relaxed);
+}
+
+/// The player's choice.
+pub fn set(lang: Lang) {
+    store(lang);
+    CHOSEN.store(true, Ordering::Relaxed);
+}
+
+/// Whether the language was chosen rather than taken from the system.
+pub fn chosen() -> bool {
+    CHOSEN.load(Ordering::Relaxed)
+}
+
+/// Shows the interface in the system's language, or in English when MyChess
+/// does not have it. Called at launch, before the preferences are read.
+pub fn follow_system() {
+    store(from_tags(system::languages()).unwrap_or(Lang::En));
+}
+
+/// The first of the system's preferred languages that MyChess has.
+fn from_tags<I: IntoIterator<Item = String>>(tags: I) -> Option<Lang> {
+    tags.into_iter().find_map(|t| from_tag(&t))
+}
+
+/// "fr", "fr-CH", "fr_CH.UTF-8", "zh-Hans-CN", "pt_BR@euro"… → its language.
+fn from_tag(tag: &str) -> Option<Lang> {
+    let code = tag
+        .trim()
+        .split(['-', '_', '.', '@'])
+        .next()?
+        .to_ascii_lowercase();
+    Lang::from_code(&code)
+}
+
+/// The languages the system prefers, best first.
+mod system {
+    /// macOS and iOS: the list in System Settings › Language & Region.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn languages() -> Vec<String> {
+        use std::ffi::{c_char, c_void, CStr};
+        type CFIndex = isize;
+        const UTF8: u32 = 0x0800_0100; // kCFStringEncodingUTF8
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            fn CFLocaleCopyPreferredLanguages() -> *const c_void;
+            fn CFArrayGetCount(array: *const c_void) -> CFIndex;
+            fn CFArrayGetValueAtIndex(array: *const c_void, i: CFIndex) -> *const c_void;
+            fn CFStringGetCString(
+                s: *const c_void,
+                buf: *mut c_char,
+                size: CFIndex,
+                encoding: u32,
+            ) -> u8;
+            fn CFRelease(cf: *const c_void);
+        }
+        let mut out = Vec::new();
+        // SAFETY: the array comes from a Copy function and is released once;
+        // its values are CFStrings, copied into a zeroed buffer of the size
+        // given.
+        unsafe {
+            let array = CFLocaleCopyPreferredLanguages();
+            if array.is_null() {
+                return out;
+            }
+            for i in 0..CFArrayGetCount(array) {
+                let s = CFArrayGetValueAtIndex(array, i);
+                let mut buf = [0 as c_char; 64];
+                if !s.is_null()
+                    && CFStringGetCString(s, buf.as_mut_ptr(), buf.len() as CFIndex, UTF8) != 0
+                {
+                    out.push(CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned());
+                }
+            }
+            CFRelease(array);
+        }
+        out
+    }
+
+    /// Windows: the display language of the user's account.
+    #[cfg(windows)]
+    pub fn languages() -> Vec<String> {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        // SAFETY: no arguments, returns a LANGID.
+        let id = unsafe { GetUserDefaultUILanguage() };
+        // The primary language is in the low 10 bits.
+        let code = match id & 0x3ff {
+            0x09 => "en",
+            0x0c => "fr",
+            0x0a => "es",
+            0x16 => "pt",
+            0x04 => "zh",
+            0x11 => "ja",
+            _ => return Vec::new(),
+        };
+        vec![code.to_string()]
+    }
+
+    /// Android: the device's language (`Locale.getDefault()`).
+    #[cfg(target_os = "android")]
+    pub fn languages() -> Vec<String> {
+        use macroquad::miniquad::native::android::attach_jni_env;
+        use std::ffi::CStr;
+        // SAFETY: JNI calls on java.util.Locale, a system class, as
+        // external.rs does for the assets; every exception is cleared and
+        // the string's characters are released.
+        unsafe {
+            let env = attach_jni_env();
+            let f = &**env;
+            let (Some(find_class), Some(static_mid), Some(call_static), Some(mid), Some(call)) = (
+                f.FindClass,
+                f.GetStaticMethodID,
+                f.CallStaticObjectMethod,
+                f.GetMethodID,
+                f.CallObjectMethod,
+            ) else {
+                return Vec::new();
+            };
+            let failed = || {
+                let thrown = f.ExceptionCheck.is_some_and(|c| c(env) != 0);
+                if thrown {
+                    if let Some(clear) = f.ExceptionClear {
+                        clear(env);
+                    }
+                }
+                thrown
+            };
+            let class = find_class(env, c"java/util/Locale".as_ptr());
+            if failed() || class.is_null() {
+                return Vec::new();
+            }
+            let get_default = static_mid(
+                env,
+                class,
+                c"getDefault".as_ptr(),
+                c"()Ljava/util/Locale;".as_ptr(),
+            );
+            if failed() || get_default.is_null() {
+                return Vec::new();
+            }
+            let locale = call_static(env, class, get_default);
+            if failed() || locale.is_null() {
+                return Vec::new();
+            }
+            let to_tag = mid(
+                env,
+                class,
+                c"toLanguageTag".as_ptr(),
+                c"()Ljava/lang/String;".as_ptr(),
+            );
+            if failed() || to_tag.is_null() {
+                return Vec::new();
+            }
+            let tag = call(env, locale, to_tag);
+            if failed() || tag.is_null() {
+                return Vec::new();
+            }
+            let (Some(get_chars), Some(release)) = (f.GetStringUTFChars, f.ReleaseStringUTFChars)
+            else {
+                return Vec::new();
+            };
+            let chars = get_chars(env, tag, std::ptr::null_mut());
+            if chars.is_null() {
+                return Vec::new();
+            }
+            let s = CStr::from_ptr(chars).to_string_lossy().into_owned();
+            release(env, tag, chars);
+            vec![s]
+        }
+    }
+
+    /// Linux and others: the locale variables, in the order gettext reads
+    /// them ("C" and "POSIX" name no language).
+    #[cfg(not(any(target_os = "macos", target_os = "ios", windows, target_os = "android")))]
+    pub fn languages() -> Vec<String> {
+        let mut out = Vec::new();
+        for var in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(v) = std::env::var(var) {
+                out.extend(
+                    v.split(':')
+                        .filter(|t| {
+                            !t.is_empty() && *t != "C" && !t.starts_with("C.") && *t != "POSIX"
+                        })
+                        .map(str::to_string),
+                );
+            }
+        }
+        out
+    }
 }
 
 fn table() -> &'static HashMap<&'static str, &'static [&'static str; 5]> {
@@ -369,6 +566,22 @@ mod tests {
         assert_eq!(tr_in(Lang::Fr, "Réglages"), "Réglages");
         assert_eq!(tr_in(Lang::Fr, "Annuler|coup"), "Annuler");
         assert_eq!(tr_in(Lang::En, "Annuler|coup"), "Undo");
+    }
+
+    #[test]
+    fn system_language_tags() {
+        assert_eq!(from_tag("fr"), Some(Lang::Fr));
+        assert_eq!(from_tag("fr-CH"), Some(Lang::Fr));
+        assert_eq!(from_tag("fr_CH.UTF-8"), Some(Lang::Fr));
+        assert_eq!(from_tag("pt_BR@euro"), Some(Lang::Pt));
+        assert_eq!(from_tag("zh-Hans-CN"), Some(Lang::Zh));
+        assert_eq!(from_tag("JA_jp"), Some(Lang::Ja));
+        assert_eq!(from_tag("de-CH"), None);
+        assert_eq!(from_tag(""), None);
+        // The first language MyChess has wins.
+        let tags = ["de-CH", "es-ES", "en-GB"].map(String::from);
+        assert_eq!(from_tags(tags), Some(Lang::Es));
+        assert_eq!(from_tags(Vec::<String>::new()), None);
     }
 
     #[test]

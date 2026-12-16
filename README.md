@@ -3,9 +3,10 @@
 A cross-platform chess game written **100% in Rust** with [macroquad](https://macroquad.rs):
 Android, iOS, Windows, macOS (and Linux).
 
-The app's interface is available in English (default), French, Spanish,
-Portuguese, Simplified Chinese and Japanese: choose it in **Réglages → Langue**
-(Settings → Language). The choice is saved with the other preferences.
+The app's interface is available in English, French, Spanish, Portuguese,
+Simplified Chinese and Japanese. By default it follows the system's language
+(English when the system's is none of these); choose another in **Réglages →
+Langue** (Settings → Language). The choice is saved with the other preferences.
 Interface labels below are quoted in French, followed by their English meaning.
 
 On desktop, MyChess starts in **full screen** on first launch. Use **F11** or
