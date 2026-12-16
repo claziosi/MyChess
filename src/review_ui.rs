@@ -1328,11 +1328,13 @@ fn comment_text(c: &Comment) -> String {
             moves,
             reply,
             better: b,
-        } => tr!(
+        } => {
+            tr!(
             "Ce coup permet à l'adversaire de mater en {moves} coups, en commençant par {reply}.",
             moves,
             reply = san(reply)
-        ) + &better(b),
+        ) + &better(b)
+        }
         Comment::MissedMate { moves: 1, best } => {
             tr!("Vous aviez un mat en un coup : {best} !", best = san(best))
         }
