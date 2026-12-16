@@ -92,6 +92,11 @@ pub fn current() -> Lang {
     Lang::ALL[CURRENT.load(Ordering::Relaxed) as usize]
 }
 
+/// Shows the interface in `lang` without saving it as the player's choice.
+pub fn show(lang: Lang) {
+    store(lang);
+}
+
 fn store(lang: Lang) {
     let i = Lang::ALL.iter().position(|&l| l == lang).unwrap_or(0);
     CURRENT.store(i as u8, Ordering::Relaxed);

@@ -3404,7 +3404,7 @@ async fn main() {
         .ok()
         .and_then(|l| i18n::Lang::from_code(&l))
     {
-        i18n::set(l);
+        i18n::show(l);
     }
     // Development aid: MYCHESS_REVIEW_DEMO="e2e4 e7e5 ..." loads a game
     // between two players and opens its review.
