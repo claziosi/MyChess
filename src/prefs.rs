@@ -130,7 +130,6 @@ impl App {
     pub fn prefs_text(&self) -> String {
         let o = &self.online;
         let mut lines: Vec<(&str, String)> = vec![
-            ("langue", i18n::current().code().into()),
             ("pieces", name_of(self.piece_set, &PIECES).into()),
             ("echiquier", name_of(self.board_theme, &BOARDS).into()),
             ("noirs_en_bas", flag(self.flipped)),
@@ -170,6 +169,10 @@ impl App {
             ("offre_elo_min", o.seek_min.to_string()),
             ("offre_elo_max", o.seek_max.to_string()),
         ];
+        // Without a choice, the interface follows the system's language.
+        if i18n::chosen() {
+            lines.insert(0, ("langue", i18n::current().code().into()));
+        }
         if DESKTOP {
             lines.push(("plein_ecran", flag(self.fullscreen)));
         }
