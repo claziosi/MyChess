@@ -3395,6 +3395,8 @@ async fn main() {
     std::panic::set_hook(Box::new(|info| {
         macroquad::logging::error!("MyChess panic: {}", info);
     }));
+    // The system's language, unless the preferences hold the player's choice.
+    i18n::follow_system();
     let mut app = App::new();
     app.load_prefs();
     // MYCHESS_LANG=ja shows the interface in another language (screenshots).
@@ -3402,7 +3404,7 @@ async fn main() {
         .ok()
         .and_then(|l| i18n::Lang::from_code(&l))
     {
-        i18n::set(l);
+        i18n::show(l);
     }
     // Development aid: MYCHESS_REVIEW_DEMO="e2e4 e7e5 ..." loads a game
     // between two players and opens its review.
